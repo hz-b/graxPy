@@ -17,6 +17,7 @@ from grax.web.grating_forms import _spec_from_form
 from grax.web.persistence import GratingStore, PlaneMirrorStore
 from grax.web.pgm_jobs import create_pgm_run, mirror_from_form, parse_pgm_form, pgm_store
 from grax.web.pgm_presets import DEFAULT_PGM_PRESET, PGM_PRESETS
+from grax.web.run_state import _active_runs
 
 pytest.importorskip("flask")
 
@@ -67,12 +68,24 @@ def app(tmp_path: Path):
     return create_app(data_dir=tmp_path)
 
 
-def _wait_for_completion(manifest_path: Path) -> dict:
+def _wait_for_completion(manifest_path: Path, app=None) -> dict:
+    """Wait for a run to finish.
+
+    With ``app``, also wait for the worker thread to end, so the manifest is not
+    written again afterwards (the worker records its elapsed time last).
+    """
     deadline = time.monotonic() + 60.0
     while time.monotonic() < deadline:
         manifest = read_json(manifest_path)
         if manifest["status"] in {"completed", "failed", "error"}:
-            return manifest
+            if app is None:
+                return manifest
+            active = _active_runs(app).get(manifest["id"])
+            worker = active.worker_thread if active is not None else None
+            if worker is not None:
+                worker.join(max(deadline - time.monotonic(), 0.0))
+                assert not worker.is_alive(), "The run did not finish."
+            return read_json(manifest_path)
         time.sleep(0.05)
     raise AssertionError("The run did not finish.")
 
@@ -189,7 +202,7 @@ def test_mirror_scan_uses_and_records_measured_tables(app, tmp_path) -> None:
 
     assert client.post(f"/plane-mirrors/{mirror_id}/runs", data=SCAN).status_code == 302
     (manifest_path,) = (tmp_path / "runs").glob("*/manifest.json")
-    manifest = _wait_for_completion(manifest_path)
+    manifest = _wait_for_completion(manifest_path, app)
     assert manifest["status"] == "completed", manifest.get("error_text")
     assert "al-rakic-1995" in {record["table_id"] for record in manifest["optical_tables"]}
     assert b"Optical data" in client.get(f"/plane-mirror-runs/{manifest['id']}").data
@@ -209,7 +222,7 @@ def test_computing_an_old_run_again_records_its_tables_and_drops_the_warning(app
     grating_id = _grating_id(client, tmp_path)
     assert client.post(f"/gratings/{grating_id}/runs", data=RUN).status_code == 302
     (manifest_path,) = (tmp_path / "runs").glob("*/manifest.json")
-    manifest = _wait_for_completion(manifest_path)
+    manifest = _wait_for_completion(manifest_path, app)
     del manifest["optical_tables"]  # As saved by an older version.
     write_json_atomically(manifest_path, manifest)
     page = f"/runs/{manifest['id']}"
