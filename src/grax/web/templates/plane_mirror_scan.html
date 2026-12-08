@@ -168,6 +168,10 @@
     </fieldset>
   </details>
 
+  {% set optical_context = "mirror_run" %}
+  {% set optical_object_id = mirror.id %}
+  {% include "_optical_tables.html" %}
+
   <div class="actions">
     <button class="button primary" type="submit">Start run</button>
   </div>

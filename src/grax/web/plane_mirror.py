@@ -14,6 +14,8 @@ from grax.planar_mirror import LateralGrading, footprint_reflectivity, parratt_r
 from grax.stacks import BaseStack, CustomStack, LayerSpec, assemble_custom_stack
 from grax.simulation.cases import monochromator_grazing_angles_deg
 
+from .energy_checks import TABLE_FIELD_PREFIX
+
 MAX_SCAN_POINTS = 5000
 MAX_FOOTPRINT_POINTS = 500
 MAX_TOTAL_SAMPLES = 2_000_000
@@ -359,6 +361,14 @@ def parse_plane_mirror_options(form: Any) -> PlaneMirrorOptions:
     return options
 
 
+def scan_energies(options: PlaneMirrorOptions) -> np.ndarray:
+    """Return the photon energies one scan evaluates."""
+
+    if options.scan_mode in {"angle", "angle_sweep"}:
+        return np.array([options.fixed_energy_ev])
+    return np.linspace(options.energy_min, options.energy_max, options.energy_points)
+
+
 def compute_plane_mirror(stack: BaseStack, options: PlaneMirrorOptions) -> dict[str, Any]:
     """Return the reflectivity curve or map for one stack.
 
@@ -371,8 +381,8 @@ def compute_plane_mirror(stack: BaseStack, options: PlaneMirrorOptions) -> dict[
     """
 
     mode = options.scan_mode
+    energies = scan_energies(options)
     if mode in {"energy", "energy_sweep", "monochromator"}:
-        energies = np.linspace(options.energy_min, options.energy_max, options.energy_points)
         if mode == "monochromator":
             angles = monochromator_grazing_angles_deg(
                 energies,
@@ -383,10 +393,8 @@ def compute_plane_mirror(stack: BaseStack, options: PlaneMirrorOptions) -> dict[
         else:
             angles = np.array([options.fixed_angle_deg])
     elif mode in {"angle", "angle_sweep"}:
-        energies = np.array([options.fixed_energy_ev])
         angles = np.linspace(options.angle_min, options.angle_max, options.angle_points)
     else:
-        energies = np.linspace(options.energy_min, options.energy_max, options.energy_points)
         angles = np.linspace(options.angle_min, options.angle_max, options.angle_points)
 
     common = {"polarization": options.polarization, "roughness_sigma_nm": options.roughness_sigma_nm}
@@ -474,7 +482,7 @@ def split_plane_mirror_form(form: Any) -> tuple[dict[str, Any], dict[str, str]]:
         values = form.getlist(key)
         if key in PLANE_MIRROR_DEFAULTS:
             scan_form[key] = str(values[0])
-        elif key not in _NON_STACK_FIELDS:
+        elif key not in _NON_STACK_FIELDS and not key.startswith(TABLE_FIELD_PREFIX):
             stack_form[key] = list(values) if key.startswith("cl_") else str(values[0])
     return stack_form, scan_form
 

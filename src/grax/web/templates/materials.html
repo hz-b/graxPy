@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Optical data{% endblock %}
+{% block body %}
+<section class="section-head">
+  <div>
+    <h1>Optical data</h1>
+    <p>Henke data are used wherever they cover a run, for every element and formula. The tables below serve the energies Henke does not cover, alone or combined with Henke, or the materials you choose them for.</p>
+  </div>
+</section>
+
+{% if message %}<section class="notice"><p>{{ message }}</p></section>{% endif %}
+{% if error %}<section class="notice notice-error" role="alert"><p>{{ error }}</p></section>{% endif %}
+
+<p class="optical-automatic"><strong>Automatic:</strong> {{ optical_automatic_rule }}</p>
+
+<section class="run-compare-panel">
+  <h2>Tables</h2>
+  <div class="run-compare-table-wrap">
+    <table class="run-compare-table">
+      <thead><tr><th>Material</th><th>Table</th><th>Energies (eV)</th><th>Source</th><th></th></tr></thead>
+      <tbody>
+        {% for table in tables %}
+        <tr>
+          <th scope="row">{{ table.material }}</th>
+          <td>{{ table.title }}<br><code>{{ table.id }}</code></td>
+          <td>{{ "%g"|format(table.energy_range_ev[0]) }} to {{ "%g"|format(table.energy_range_ev[1]) }}</td>
+          <td>{{ table.source }}</td>
+          <td>
+            {% if table.origin == "shipped" %}<p>Included</p>{% endif %}
+            {% if plotly_bundle %}<button class="button" type="button" aria-expanded="false" data-plot-table="{{ url_for('optical_table_data', table_id=table.id) }}">Plot</button>{% endif %}
+            <form method="post" action="{{ url_for('optical_table_delete', table_id=table.id) }}">
+              <button class="button danger" type="submit" data-confirm="Delete this table? Saved runs that use it can no longer be resumed or restarted.{% if table.origin == 'shipped' %} You can restore an included table below.{% endif %}">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <template data-plot-template>
+    <tr data-plot-row>
+      <td colspan="5">
+        <p role="status" data-plot-status>Loading…</p>
+        <div class="optical-plots">
+          {% for quantity in ("n", "k") %}
+          <figure data-plot="{{ quantity }}">
+            <figcaption>
+              <strong>{{ quantity }}</strong>
+              <label class="inline-check"><input type="checkbox" data-log="x"> Log x</label>
+              <label class="inline-check"><input type="checkbox" data-log="y" checked> Log y</label>
+            </figcaption>
+            <div data-plot-area></div>
+          </figure>
+          {% endfor %}
+        </div>
+      </td>
+    </tr>
+  </template>
+</section>
+
+{% if deleted %}
+<section class="notice">
+  <h2>Deleted included tables</h2>
+  {% for table in deleted %}
+  <form class="optical-restore" method="post" action="{{ url_for('optical_table_restore', table_id=table.id) }}">
+    <span>{{ table.title }}</span>
+    <button class="button" type="submit">Restore</button>
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
+
+<form class="form" method="post" enctype="multipart/form-data" action="{{ url_for('optical_table_add') }}">
+  <fieldset class="optical-inline-form">
+    <legend>Add your own table</legend>
+    <p class="hint">A text file with a header line naming the columns: <code>energy_eV</code>, <code>wavelength_nm</code> or <code>wavelength_um</code>, then <code>n</code> and <code>k</code> or <code>delta</code> and <code>beta</code>.</p>
+    <label>Material <input name="material" required maxlength="40" placeholder="e.g. MgF2"></label>
+    <label>File <input name="table_file" type="file" required accept=".csv,.txt,.dat,.nk"></label>
+    <label>Name <input name="title" maxlength="120" placeholder="Optional"></label>
+    <label>Source <input name="source" maxlength="300" placeholder="Optional: where the data come from"></label>
+    <button class="button primary" type="submit">Add table</button>
+  </fieldset>
+</form>
+
+<form class="form" method="post" action="{{ url_for('optical_table_palik') }}" data-busy-label="Downloading…">
+  <fieldset class="optical-inline-form">
+    <legend>Palik tables</legend>
+    <p class="hint">{{ palik.notice }} The files are downloaded into this database from <a href="https://github.com/ulfgri/nk/tree/master/palik" target="_blank" rel="noopener">github.com/ulfgri/nk</a>.</p>
+    <label>Find a material <input type="search" data-filter-list="palik-list" placeholder="e.g. Pt or SiO2"></label>
+    <button class="button primary" type="submit">Download</button>
+    <div class="palik-list" id="palik-list">
+      {% for name in palik.files %}
+      <label class="inline-check"><input type="checkbox" name="names" value="{{ name }}"> {{ name }}{% if name in palik.downloaded %} <span class="subtle">(downloaded)</span>{% endif %}</label>
+      {% endfor %}
+    </div>
+    <p class="notice palik-citation"><strong>If you publish results obtained with these data, cite them:</strong> {{ palik.citation }} <a href="{{ palik.doi_url }}" target="_blank" rel="noopener">doi:{{ palik.doi }}</a>. The DOI is for volume I; data from volumes II (1991) and III (1998) should name that volume.</p>
+  </fieldset>
+</form>
+{% endblock %}

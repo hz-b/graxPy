@@ -63,7 +63,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "grax.web" = ["templates/*.html", "static/*", "static/js/*.js", "static/web-docs/*.png"]
-"grax" = ["henke_tables/*.nff", "henke_tables/read.me"]
+"grax" = ["henke_tables/*.nff", "henke_tables/read.me", "optical_tables_data/*.csv"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -93,3 +93,4 @@ convention = "google"
 
 [project.scripts]
 grax-web = "grax.web.app:main"
+grax-fetch-palik = "grax.palik:main"

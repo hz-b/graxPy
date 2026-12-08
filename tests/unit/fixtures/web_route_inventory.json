@@ -21,6 +21,13 @@
   "data_file"
  ],
  [
+  "/_materials/check",
+  [
+   "POST"
+  ],
+  "check_materials"
+ ],
+ [
   "/_preview/grating",
   [
    "POST"
@@ -152,6 +159,48 @@
    "GET"
   ],
   "new_grating"
+ ],
+ [
+  "/materials",
+  [
+   "GET"
+  ],
+  "optical_tables_page"
+ ],
+ [
+  "/materials",
+  [
+   "POST"
+  ],
+  "optical_table_add"
+ ],
+ [
+  "/materials/<table_id>/data",
+  [
+   "GET"
+  ],
+  "optical_table_data"
+ ],
+ [
+  "/materials/<table_id>/delete",
+  [
+   "POST"
+  ],
+  "optical_table_delete"
+ ],
+ [
+  "/materials/<table_id>/restore",
+  [
+   "POST"
+  ],
+  "optical_table_restore"
+ ],
+ [
+  "/materials/palik",
+  [
+   "POST"
+  ],
+  "optical_table_palik"
  ],
  [
   "/multilayer-design",

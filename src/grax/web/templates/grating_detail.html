@@ -264,6 +264,7 @@
     <label><span class="parameter-label">X resolution, nm {{ roughness_help('run_x_resolution_nm', 'x_resolution') }}</span> <input name="run_x_resolution_nm" type="number" step="0.01" value="0.5"></label>
     <label><span class="parameter-label">Z resolution, nm {{ roughness_help('run_z_resolution_nm', 'z_resolution') }}</span> <input name="run_z_resolution_nm" type="number" step="0.01" value="0.5"></label>
   </fieldset>
+  {% with optical_context="grating_run", optical_object_id=grating.id %}{% include "_optical_tables.html" %}{% endwith %}
   <div class="actions">
     <button class="button primary" type="submit">Run sweep</button>
   </div>

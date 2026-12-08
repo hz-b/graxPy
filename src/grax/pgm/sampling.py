@@ -5,7 +5,9 @@ from pathlib import Path
 
 import numpy as np
 
-from grax.materials import _load_henke_scattering_factors
+from grax.materials import MaterialSpec, _load_henke_scattering_factors, material_label
+from grax.optical_checks import used_materials
+from grax.optical_tables import CombinedTable, OpticalTable
 
 from .grating import _grating_fingerprint, _grating_material_names, _require_grating
 from .parameters import SX700Parameters
@@ -14,20 +16,38 @@ from .parameters import SX700Parameters
 def _grating_henke_support_nodes(p, max_nodes):
     """Henke energies (incl. absorption edges) of the grating's element layers."""
     collected = []
-    for name in _grating_material_names(_require_grating(p)):
-        key = name.strip().capitalize()
-        try:
-            factors = _load_henke_scattering_factors(key)
-        except Exception:
-            continue
-        collected.append(
-            _select_henke_support_nodes(
-                (factors.energy_ev, factors.f1, factors.f2),
-                p.energy_min_eV,
-                p.energy_max_eV,
-                max_nodes,
+    grating = _require_grating(p)
+    tables = {
+        material_label(material): material.table
+        for material in used_materials(grating)
+        if isinstance(material, MaterialSpec) and isinstance(material.table, OpticalTable)
+    }
+    for name in _grating_material_names(grating):
+        table = tables.get(name)
+        if isinstance(table, CombinedTable):
+            parts = table.parts
+            # The data may step where one table hands over to the next.
+            edges = np.array([edge for pair in table.part_ranges_ev for edge in pair])
+            collected.append(edges[(edges > p.energy_min_eV) & (edges < p.energy_max_eV)])
+        else:
+            parts = (table,)
+        for part in parts:
+            if part is not None:
+                support = (part.energy_ev, part.delta, part.beta)
+            else:
+                try:
+                    factors = _load_henke_scattering_factors(name.strip().capitalize())
+                except Exception:
+                    continue
+                support = (factors.energy_ev, factors.f1, factors.f2)
+            collected.append(
+                _select_henke_support_nodes(
+                    support,
+                    p.energy_min_eV,
+                    p.energy_max_eV,
+                    max_nodes,
+                )
             )
-        )
     if not collected:
         return np.array([], dtype=float)
     nodes = np.unique(np.concatenate(collected))

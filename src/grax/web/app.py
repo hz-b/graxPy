@@ -15,6 +15,9 @@ from typing import Any
 import numpy as np  # noqa: F401 - kept importable from grax.web.app
 
 # Re-exported so existing imports from grax.web.app keep working.
+from grax.optical_checks import AUTOMATIC_RULE
+from grax.optical_tables import add_optical_table_directory
+
 from .common import (  # noqa: F401, E402
     FRONTEND_SCRIPTS,
     PATH_ID_KEYS,
@@ -29,6 +32,7 @@ from .common import (  # noqa: F401, E402
     _write_text_atomically,
 )
 from .context import WebContext
+from .energy_checks import table_directories
 from .files import FileInUseError, read_json
 from .grating_forms import (  # noqa: F401
     _attach_roughness,
@@ -40,6 +44,7 @@ from .multilayer_jobs import (  # noqa: F401
     _energy_scan_checkpoint_progress,
     _energy_scan_checkpoint_series,
 )
+from .old_results import clamped_in_old_run
 from .persistence import GratingStore
 from .plot_builder import (  # noqa: F401
     _build_plotly_compare_payload,
@@ -96,7 +101,17 @@ def create_app(*, data_dir: str | Path | None = None):
     from flask.logging import default_handler
     from werkzeug.exceptions import Conflict
 
-    from .routes import core, gratings, multilayer, pgm, plane_mirrors, plots, runs, transfer
+    from .routes import (
+        core,
+        gratings,
+        materials,
+        multilayer,
+        pgm,
+        plane_mirrors,
+        plots,
+        runs,
+        transfer,
+    )
 
     app = Flask(__name__)
     # Flask adds its stderr handler only when no handler applies yet, and the grax
@@ -160,6 +175,9 @@ def create_app(*, data_dir: str | Path | None = None):
             "saved": saved,
         }
 
+    app.jinja_env.globals["clamped_in_old_run"] = clamped_in_old_run
+    app.jinja_env.globals["optical_automatic_rule"] = AUTOMATIC_RULE
+
     @app.context_processor
     def inject_site_metadata() -> dict[str, Any]:
         """Inject shared site attribution and saved user settings into templates."""
@@ -183,7 +201,13 @@ def create_app(*, data_dir: str | Path | None = None):
 
         return Conflict(description=str(error)).get_response()
 
-    for group in (core, gratings, runs, plots, multilayer, plane_mirrors, pgm, transfer):
+    @app.before_request
+    def use_workspace_optical_tables() -> None:
+        """Make the active database's own optical tables available."""
+        for directory in table_directories(app.config["GRAx_DATA_DIR"]):
+            add_optical_table_directory(directory)
+
+    for group in (core, gratings, runs, plots, multilayer, plane_mirrors, pgm, transfer, materials):
         group.register(app, ctx)
 
     return app

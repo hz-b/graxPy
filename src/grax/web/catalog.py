@@ -617,6 +617,8 @@ def _run_comparison_parameter_rows(runs: list[dict[str, Any]]) -> list[dict[str,
                         key, key.replace("_", " ").capitalize()
                     )
                     add_value(values, label, spec[key])
+        for record in run.get("optical_tables") or []:
+            values[f"Optical data · {record['material']}"] = str(record["title"])
         flattened.append(values)
 
     all_labels = sorted({label for values in flattened for label in values}, key=str.casefold)

@@ -13,8 +13,10 @@ from uuid import uuid4
 import numpy as np
 from werkzeug.datastructures import MultiDict
 
+from grax.optical_checks import TableReport
 from grax.pgm import PGMCancelled, SX700Parameters, run_working_range
 
+from .energy_checks import check_inputs, recorded_choices, with_tables
 from .files import remove_tree
 from .grating_forms import (
     _custom_layer_rows,
@@ -333,6 +335,22 @@ def _parameters(
     )
 
 
+def pgm_table_report(
+    data_dir: Path,
+    form: Any,
+    grating: dict[str, Any],
+    mirror: dict[str, Any],
+    values: dict[str, float | int | str | None],
+) -> TableReport:
+    """Check the optical data of both optics over the energies of a working range."""
+    return check_inputs(
+        data_dir,
+        form,
+        [build_grating_from_spec(grating), _plane_mirror_stack(_mirror_form(mirror))],
+        [values["energy_min_eV"], values["energy_max_eV"]],
+    )
+
+
 def pgm_source(data_dir: Path, pgm_id: Any) -> dict[str, str] | None:
     """Return the id and name of the saved PGM or example a run was started from."""
     pgm_id = str(pgm_id or "")
@@ -371,8 +389,11 @@ def create_pgm_run(
     pgm: dict[str, str] | None = None,
     comment: str = "",
     workers: tuple[str, str | int, int | None] = ("manual", 1, 1),
+    table_form: Any = None,
 ) -> dict[str, Any]:
     """Save the inputs as immutable snapshots before starting a background job."""
+    table_report = pgm_table_report(data_dir, table_form or {}, grating, mirror, values)
+    table_report.raise_if_failed()
     run_id = f"pgm-{uuid4().hex[:16]}"
     now = datetime.now().isoformat(timespec="seconds")
     if grating.get("grating_type") == "afm":
@@ -397,6 +418,7 @@ def create_pgm_run(
         "mirror_name": mirror["name"],
         "mirror_snapshot": mirror,
         "parameters": values,
+        "optical_tables": table_report.records(),
         "status": "queued",
         "created_at": now,
         "updated_at": now,
@@ -519,6 +541,11 @@ def _worker(app: Any, data_dir: Path, run_id: str) -> None:
             workers=workers,
             worker_pids=lambda pids: _update_active_run(app, run_id, simulation_pids=pids),
         )
+        # The tables chosen when the run was queued.
+        choices = recorded_choices(manifest.get("optical_tables"))
+        energy_range = [parameters.energy_min_eV, parameters.energy_max_eV]
+        parameters.grating = with_tables(data_dir, choices, parameters.grating, energy_range)
+        parameters.mirror_stack = with_tables(data_dir, choices, parameters.mirror_stack, energy_range)
         result = run_working_range(parameters)
         parameters.check_stopped()
         save_final_maps(

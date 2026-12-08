@@ -18,7 +18,10 @@ from pathlib import Path, PurePosixPath
 from typing import IO, Any
 from uuid import uuid4
 
+from grax.optical_tables import install_optical_table
+
 from .common import _grax_version, _is_safe_id
+from .energy_checks import table_directories, tables_used_by
 from .files import (
     locked,
     move_tree,
@@ -31,7 +34,8 @@ from .persistence import _slugify
 from .transfer_kinds import KINDS, ObjectKind
 
 FORMAT_NAME = "grax-package"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+TABLES_FOLDER = "materials"
 PACKAGE_FILE = "grax_package.json"
 OBJECT_FILE = "object.json"
 PACKAGE_PREFIX = "grax-package://"
@@ -331,11 +335,13 @@ def write_package(
         if row["problem"]:
             raise TransferError(f"{row['name']} cannot be exported. {row['problem']}")
         rows.append(row)
+    tables = tables_used_by(data_dir, [manifests[run_id] for run_id in dict.fromkeys(run_ids)])
     with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
         archive.writestr(PACKAGE_FILE, json.dumps(
             {
                 "format": FORMAT_NAME,
-                "format_version": FORMAT_VERSION,
+                # Version 2 adds optical tables; older versions can read the rest.
+                "format_version": FORMAT_VERSION if tables else 1,
                 "kind": kind.key,
                 "grax_version": _grax_version(),
                 "exported_at": datetime.now().isoformat(timespec="seconds"),
@@ -348,6 +354,8 @@ def write_package(
             indent=2,
         ))
         _write_object(archive, kind, data_dir, spec)
+        for path in tables:
+            archive.write(path, f"{TABLES_FOLDER}/{path.name}")
         for run_id in dict.fromkeys(run_ids):
             _write_run(archive, kind, data_dir, manifests[run_id])
     return spec
@@ -410,6 +418,7 @@ def _check_members(archive: zipfile.ZipFile, package_size: int, data_dir: Path) 
         allowed = (
             name == PACKAGE_FILE
             or (len(parts) == 2 and parts[0] == "object" and parts[1] in _OBJECT_FILES)
+            or (len(parts) == 2 and parts[0] == TABLES_FOLDER and name.endswith(".csv"))
             or (len(parts) > 2 and parts[0] == "runs" and PurePosixPath(name).suffix.lower() in _RUN_FILE_SUFFIXES)
         )
         if not allowed:
@@ -508,6 +517,15 @@ def _check_object(kind: ObjectKind, folder: Path, data_dir: Path) -> dict[str, A
     except Exception as error:
         raise TransferError(f"The {kind.label.lower()} in this file is invalid: {error}") from error
     return spec
+
+
+def _check_tables(folder: Path, stage: Path) -> None:
+    """Refuse a package whose optical tables cannot be used."""
+    for path in sorted((folder / TABLES_FOLDER).glob("*.csv")):
+        try:
+            install_optical_table(path, stage / "checked_tables")
+        except (OSError, ValueError) as error:
+            raise TransferError(f"An optical table in this file is invalid: {error}") from error
 
 
 def _unsafe_artifact(value: Any) -> bool:
@@ -639,6 +657,7 @@ def stage_upload(data_dir: Path, upload: IO[bytes], content_length: int | None) 
         folder = _unpack_package(stage, data_dir)
         header, kind = _read_header(folder)
         _check_object(kind, folder, data_dir)
+        _check_tables(folder, stage)
         listed = {str(run["id"]) for run in header["runs"]}
         runs_folder = folder / "runs"
         found = {path.name for path in runs_folder.iterdir()} if runs_folder.is_dir() else set()
@@ -847,6 +866,13 @@ def install_package(
 
         undo: list[Callable[[], None]] = []
         try:
+            tables_folder = table_directories(data_dir)[0]
+            for path in sorted((folder / TABLES_FOLDER).glob("*.csv")):
+                installed = tables_folder / path.name
+                if not installed.exists():
+                    undo.append(lambda file=installed: file.unlink(missing_ok=True))
+                    install_optical_table(path, tables_folder)
+
             for run_id in selected:
                 final_id = _free_id(run_id, lambda value: kind.run_exists(data_dir, value))
                 final_dir = kind.run_dir(data_dir, final_id)

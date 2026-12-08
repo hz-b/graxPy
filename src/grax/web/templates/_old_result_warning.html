@@ -1,0 +1,11 @@
+{% set clamped = clamped_in_old_run(run) %}
+{% if clamped %}
+<section class="notice notice-error" role="alert">
+  <p><strong>This result is wrong at some energies. Calculate it again.</strong> It was made by an earlier version of grax, which silently reused the value at the end of the optical data:</p>
+  <ul>
+    {% for item in clamped %}
+    <li>{{ item.material }}: Henke covers {{ "%g"|format(item.henke_range_ev[0]) }} to {{ "%g"|format(item.henke_range_ev[1]) }} eV, the result used {{ "%g"|format(item.energies_ev[0]) }}{% if item.energies_ev[1] != item.energies_ev[0] %} to {{ "%g"|format(item.energies_ev[1]) }}{% endif %} eV.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     import matplotlib.pyplot as plt
 
 from ..gratings import BaseGrating
+from ..materials import HENKE, MaterialSpec
+from ..optical_checks import prepare_cases
 from .core import (
     _clone_grating_with_overrides,
     _validate_solver,
@@ -113,6 +115,13 @@ def _canonical_checkpoint_value(value: object) -> object:
                 field.name: _canonical_checkpoint_value(getattr(value, field.name))
                 for field in dataclasses.fields(value)
                 if not field.name.startswith("_")
+                # Henke data is the long-standing default: leaving it out keeps
+                # checkpoints written before table choices resumable.
+                and not (
+                    isinstance(value, MaterialSpec)
+                    and field.name == "table"
+                    and value.table in (None, HENKE)
+                )
             },
         }
     if hasattr(value, "columns") and hasattr(value, "to_numpy"):
@@ -895,6 +904,7 @@ class BatchSimulationRunner:
                 "resume=True requires checkpoint_dir to be specified. "
                 "Please provide a checkpoint_dir path to enable resumption from checkpoint."
             )
+        self.optical_tables: list[dict[str, object]] = []
         self.diffraction_order = diffraction_order
         self.fourier_orders = fourier_orders
         self.execution_mode = execution_mode
@@ -989,7 +999,10 @@ class BatchSimulationRunner:
             ...         print(f"E={result.energy_ev:.1f} eV, eff={result.selected_efficiency:.4f}")
         """
 
-        case_list = list(cases)
+        # One table per material for the whole batch, checked before anything
+        # runs so a missing energy is an error rather than a failed point.
+        case_list, table_report = prepare_cases(cases)
+        self.optical_tables = table_report.records()
         checkpoint_input_metadata = self._checkpoint_input_metadata(case_list)
         checkpoint_path = self.checkpoint_path
         completed_ids: set[str] = set()
@@ -1000,7 +1013,13 @@ class BatchSimulationRunner:
             self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
             if self.resume:
                 self._validate_checkpoint_compatibility(checkpoint_input_metadata)
-            self._write_metadata({**(metadata or {}), **checkpoint_input_metadata})
+            self._write_metadata(
+                {
+                    **(metadata or {}),
+                    **checkpoint_input_metadata,
+                    "optical_tables": self.optical_tables,
+                }
+            )
             if checkpoint_path is not None and self.resume:
                 completed_ids = _completed_case_ids(checkpoint_path)
             checkpoint_handle = checkpoint_path.open("a", encoding="utf-8") if checkpoint_path else None

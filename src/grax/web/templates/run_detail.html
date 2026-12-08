@@ -20,6 +20,8 @@
   </div>
 </section>
 
+{% include "_old_result_warning.html" %}
+
 <section class="notice">
   <p>
     This run is saved in <code>{{ run.results_dir }}</code>.
@@ -28,6 +30,7 @@
     Solver: <code>{{ run.solver | default('rcwa', true) }}</code> &middot;
     Polarization: <code>{% if run.polarization | default('p', true) == 's' %}S (TE){% else %}P (TM){% endif %}</code>
   </p>
+  {% include "_optical_tables_used.html" %}
 </section>
 
 <section class="notice">

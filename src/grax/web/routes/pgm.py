@@ -180,6 +180,7 @@ def register(app: Any, ctx: WebContext) -> None:
                 pgm=pgm_source(data_dir(), request.form.get("pgm_id")),
                 comment=str(request.form.get("comment", "")).strip(),
                 workers=_worker_settings_from_form(request.form),
+                table_form=request.form,
             )
         except (KeyError, TypeError, ValueError, OSError) as error:
             return jsonify({"error": str(error)}), 422

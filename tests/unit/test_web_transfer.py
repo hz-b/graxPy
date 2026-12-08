@@ -16,6 +16,7 @@ import pytest
 pytest.importorskip("flask")
 
 import grax  # noqa: E402
+from grax.optical_tables import save_optical_table
 from grax.web import transfer  # noqa: E402
 from grax.web.app import create_app  # noqa: E402
 from grax.web.multilayer_design_studies import (  # noqa: E402
@@ -946,3 +947,28 @@ def test_unknown_kind_and_object_are_answered_in_json(source) -> None:
     response = client.get("/transfer/grating/missing/runs")
     assert response.status_code == 404
     assert response.get_json()["error"]
+
+
+def test_a_runs_own_optical_table_travels_with_it(source, target) -> None:
+    _, sender, source_dir = source
+    _, receiver, target_dir = target
+    grating = _save_grating(source_dir)
+    table = save_optical_table(
+        source_dir / "materials", material="Pt", energy_ev=[5, 50], delta=[0.1, 0.1],
+        beta=[0.2, 0.2], title="My Pt",
+    )
+    _write_run(
+        source_dir / "runs", "run-a",
+        extra={"grating_id": grating["id"], "optical_tables": [{"material": "Pt", "table_id": table.id}]},
+    )
+
+    url = _stage(receiver, _export(sender, "grating", grating["id"], ["run-a"]))
+    assert _commit(receiver, url, ["run-a"]).status_code == 200
+    assert grax.load_optical_table(target_dir / "materials" / f"{table.id}.csv") == table
+
+
+def test_a_package_with_an_invalid_optical_table_is_refused(target) -> None:
+    _, receiver, target_dir = target
+    response = _upload(receiver, _build_package(extra_members={"materials/user-x.csv": b"nonsense"}))
+    assert response.status_code >= 400
+    assert not (target_dir / "materials").exists()

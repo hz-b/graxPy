@@ -13,11 +13,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 from werkzeug.datastructures import MultiDict
 
+from .common import _split_variation_values
+from .energy_checks import recorded_choices, with_tables
 from .files import read_json, replace_file, write_json_atomically
 from .jobs import _finish_active_run, start_job
 from .jobs import stop_event as job_stop_event
 from .plane_mirror import MAX_TOTAL_SAMPLES as _MAX_TOTAL_SAMPLES
-from .plane_mirror import PLANE_MIRROR_DEFAULTS, compute_plane_mirror, parse_plane_mirror_options
+from .plane_mirror import (
+    PLANE_MIRROR_DEFAULTS,
+    compute_plane_mirror,
+    parse_plane_mirror_options,
+    scan_energies,
+    split_plane_mirror_form,
+)
+from .plane_mirror_views import _plane_mirror_case_form, _plane_mirror_stack
 from .run_state import _update_active_run
 from .runs import RunStore
 
@@ -273,6 +282,67 @@ def total_sample_count(scan):
     )
 
 
+def plan_run(stack_form: dict[str, Any], form: Any):
+    """Expand a submitted scan form into the cases of a run, without saving anything.
+
+    Returns:
+        ``(scan_form, axes, coupled, cases)``.
+
+    Raises:
+        ValueError: If a setting or variation is invalid or the run is too large.
+    """
+    excluded = {
+        "run_name", "variation_axes", "variation_coupled", "scan_name", "scan_label",
+        "axis_parameter", "axis_start", "axis_stop", "axis_points",
+        "coupled_left_parameter", "coupled_left_values",
+        "coupled_right_parameter", "coupled_right_values",
+    }
+    clean_form = MultiDict()
+    for key in form.keys():
+        if key in excluded:
+            continue
+        for value in form.getlist(key):
+            clean_form.add(key, value)
+    _, scan_form = split_plane_mirror_form(clean_form)
+    parse_plane_mirror_options(clean_form)
+    axes = []
+    for parameter, start, stop, points in zip(
+        form.getlist("axis_parameter"),
+        form.getlist("axis_start"),
+        form.getlist("axis_stop"),
+        form.getlist("axis_points"),
+    ):
+        if parameter:
+            axes.append({"parameter": parameter, "start": start, "stop": stop, "points": points})
+        elif start.strip() or stop.strip():
+            raise ValueError("Choose a parameter for every independent range.")
+    coupled = []
+    for left, left_values, right, right_values in zip(
+        form.getlist("coupled_left_parameter"),
+        form.getlist("coupled_left_values"),
+        form.getlist("coupled_right_parameter"),
+        form.getlist("coupled_right_values"),
+    ):
+        if left or right or left_values.strip() or right_values.strip():
+            if not left or not right:
+                raise ValueError("Choose both parameters for every coupled value row.")
+            coupled.append(
+                {left: _split_variation_values(left_values), right: _split_variation_values(right_values)}
+            )
+    cases = expand_variations(scan_form, stack_form, json.dumps(axes), json.dumps(coupled))
+    for case in cases:
+        case_form = _plane_mirror_case_form(case)
+        _plane_mirror_stack(case_form)
+        parse_plane_mirror_options(case_form)
+    sample_total = sum(total_sample_count(case["scan"]) for case in cases)
+    if sample_total > MAX_TOTAL_SAMPLES:
+        raise ValueError(
+            f"This run requests {sample_total:,} scan samples across all variations; "
+            f"the limit is {MAX_TOTAL_SAMPLES:,}."
+        )
+    return scan_form, axes, coupled, cases
+
+
 def start_worker(app, data_dir: Path, run_id: str, *, resume=False):
     """Start or resume a persisted mirror run in a background job."""
     manifest = RunStore(data_dir / "runs").load(run_id)
@@ -319,16 +389,12 @@ def execute_worker(app, data_dir: Path, run_id: str, resume: bool):
             if stop.is_set():
                 break
             case = cases[index]
-            form = MultiDict()
-            for source in (case["stack"], case["scan"]):
-                for key, value in source.items():
-                    for item in value if isinstance(value, list) else [value]:
-                        form.add(key, item)
-            from .plane_mirror_views import _plane_mirror_stack
-
-            result = compute_plane_mirror(
-                _plane_mirror_stack(form), parse_plane_mirror_options(form)
-            )
+            form = _plane_mirror_case_form(case)
+            options = parse_plane_mirror_options(form)
+            # The tables chosen when the run was queued stay fixed for all its cases.
+            form.update(recorded_choices(manifest.get("optical_tables")))
+            stack = with_tables(data_dir, form, _plane_mirror_stack(form), scan_energies(options))
+            result = compute_plane_mirror(stack, options)
             results.append({**result, "parameters": case["parameters"], "index": index + 1})
             write_json_atomically(results_path, results)
             save_fields(completed_points=len(results), status="aborting" if stop.is_set() else "running")

@@ -21,6 +21,14 @@
   {% if run.error_text %}<p class="notice-error">{{ run.error_text }}</p>{% endif %}
 </section>
 {% endif %}
+{% if run.optical_tables %}
+<section class="notice">
+  {% include "_optical_tables_used.html" %}
+</section>
+{% endif %}
+
+{% include "_old_result_warning.html" %}
+
 {% if run.scan_details %}
 <section>
   <h2>Scan settings</h2>

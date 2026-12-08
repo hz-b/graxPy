@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.4
+
+### New features
+- Measured optical constants for Al, MgF2, SiO2 and Si are included, so gratings can be calculated in the vacuum ultraviolet. grax says which table it uses for each material, and you can choose another.
+- You can add your own optical constants, and download the Palik tables for your own use with `grax-fetch-palik` or a button on the Optical data page.
+- On the website, every run form shows which optical data each material uses, lets you choose another, and marks an energy without data in red. A new Optical data page lets you add your own tables.
+- Saved runs record the optical data they used, and exported files bring your own tables with them.
+- When no single table covers a run, grax combines them by energy and says which one serves which range.
+- On any run form, each material's table menu lets you pick Automatic, a table, or upload your own, and the page explains what Automatic does.
+- Choose Palik materials from a list, with the reference to cite, and delete any optical table; included ones can be restored.
+- Plot n and k of any optical table on the Optical data page, with linear or logarithmic axes.
+- Old results that used data outside its range now show a warning, which calculating them again clears.
+
+### Changes
+- An energy outside the optical data of a material is now an error. Before, the value at the end of the table was silently used, which gave wrong results below about 29 eV: recalculate such results.
+
+### Bug fixes
+- Mg, Nb, Ta and Y, and compounds containing them such as MgF2, can be used again.
+- Constant deviation now calculates energies where the diffracted beam crosses the grating normal, as in a normal-incidence monochromator.
+
 ## 0.6.3
 
 ### New features

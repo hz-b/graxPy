@@ -474,3 +474,12 @@ def test_custom_stack_example_uses_te_instead_of_coo() -> None:
 
     assert '"Te"' in script
     assert "CoO" not in script
+
+
+def test_every_packaged_henke_table_loads():
+    """Load all tables, including those that start with a free-text title line."""
+
+    from grax.materials import _load_henke_scattering_factors
+
+    for symbol in available_material_symbols():
+        assert len(_load_henke_scattering_factors(symbol).energy_ev) > 1

@@ -35,7 +35,7 @@ import json
 import re
 import shutil
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +45,8 @@ import pandas as pd
 
 from .gratings import BlazedGrating
 from .materials import MaterialSpec
+from .optical_checks import TableReport, apply_optical_tables, check_optical_tables
+from .optical_tables import OpticalTable
 from .simulation import (
     estimate_multilayer_bragg_angle_deg,
     run_multilayer_theta_search_sweep,
@@ -285,6 +287,8 @@ class MultilayerDesignConfig:
     show_progress: bool = True
     theta_tracking_mode: str = "auto"
     max_tracking_energy_step_ev: float | None = None
+    #: ``{material name: optical table id}`` overrides of the automatic choice.
+    optical_tables: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         """Validate cross-field constraints."""
@@ -474,10 +478,21 @@ class EnergyScanResult:
     results: pd.DataFrame = field(repr=False)
 
 
-def _material_pair(material: Any) -> tuple[str, float]:
+def _as_material_spec(material: Any) -> MaterialSpec:
+    """Return a configured material as a spec, keeping its table choice."""
+
+    if isinstance(material, MaterialSpec):
+        _material_pair(material)  # Same requirements as for a pair.
+        return material
+    return MaterialSpec(*_material_pair(material))
+
+
+def _material_pair(material: Any) -> tuple[str, float | None]:
     """Return a ``(name, density_g_cm3)`` pair for a material specification."""
 
     if isinstance(material, MaterialSpec):
+        if material.density_g_cm3 is None and isinstance(material.table, OpticalTable):
+            return str(material.name), None
         if material.density_g_cm3 is None:
             raise ValueError(f"MaterialSpec {material.name!r} needs a density for this workflow")
         return str(material.name), float(material.density_g_cm3)
@@ -577,10 +592,18 @@ class MultilayerGratingDesigner:
     def _build_grating(self, d_spacing_nm: float, blaze_angle_deg: float) -> BlazedGrating:
         """Build the multilayer-coated blazed grating for one ``(d, blaze)`` pair."""
 
+        grating = self._unpinned_grating(d_spacing_nm, blaze_angle_deg)
+        report = self._report_for(grating)
+        report.raise_if_failed()
+        return apply_optical_tables(grating, report)
+
+    def _unpinned_grating(self, d_spacing_nm: float, blaze_angle_deg: float) -> BlazedGrating:
+        """Build a design's grating before its optical tables are fixed."""
+
         config = self.config
-        material_a_spec = MaterialSpec(*_material_pair(config.material_a))
-        material_b_spec = MaterialSpec(*_material_pair(config.material_b))
-        substrate_spec = MaterialSpec(*_material_pair(config.substrate_material))
+        material_a_spec = _as_material_spec(config.material_a)
+        material_b_spec = _as_material_spec(config.material_b)
+        substrate_spec = _as_material_spec(config.substrate_material)
         stack = MultilayerStack(
             substrate_material=substrate_spec,
             material_a=material_a_spec,
@@ -595,7 +618,7 @@ class MultilayerGratingDesigner:
             if config.anti_blaze_angle_deg == 0.0
             else {"anti_blaze_angle_deg": float(config.anti_blaze_angle_deg)}
         )
-        return BlazedGrating(
+        grating = BlazedGrating(
             period_lpermm=float(config.grating_density_lpermm),
             blaze_angle_deg=float(blaze_angle_deg),
             coating_stack=stack,
@@ -603,6 +626,27 @@ class MultilayerGratingDesigner:
             x_resolution_nm=float(config.x_resolution_nm),
             z_resolution_nm=float(config.z_resolution_nm),
             **anti_blaze_kwargs,
+        )
+        return grating
+
+    def optical_table_report(self) -> TableReport:
+        """Say which optical tables the study uses and whether they cover it."""
+
+        config = self.config
+        return self._report_for(self._unpinned_grating(config.d_min_nm, config.blaze_min_deg))
+
+    def _report_for(self, grating: BlazedGrating) -> TableReport:
+        """Choose one table per material for the whole study.
+
+        The survey energy and the energy-scan range are checked together, so the
+        design stages cannot end up on different tables.
+        """
+
+        config = self.config
+        return check_optical_tables(
+            grating,
+            [config.target_energy_ev, config.energy_scan_min_ev, config.energy_scan_max_ev],
+            choices=config.optical_tables,
         )
 
     # ------------------------------------------------------------------ #
@@ -743,6 +787,8 @@ class MultilayerGratingDesigner:
         """
 
         config = self.config
+        # Fail before any cell runs, not as one empty cell after another.
+        self._build_grating(config.d_min_nm, config.blaze_min_deg)
         d_values = config.d_grid_nm()
         blaze_values = config.blaze_grid_deg()
         n_d = d_values.size
@@ -1072,6 +1118,8 @@ class MultilayerGratingDesigner:
         """
 
         config = self.config
+        # Fail before any cell runs, not as one empty cell after another.
+        self._build_grating(config.d_min_nm, config.blaze_min_deg)
         scan = config.energy_scan_settings
         designs = [(float(d), float(b)) for d, b in pairs]
         if not designs:

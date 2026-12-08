@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
+from .materials import OpticalRangeError
+from .optical_tables import energies_outside
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
@@ -388,6 +391,26 @@ class MultilayerReflectivity:
         )
         return self._stack
 
+    def _require_covered(self, stack: Any, energies_ev: Sequence[float]) -> None:
+        """Refuse energies outside xrt's data before any of them is calculated."""
+
+        for name, layer in (
+            (self.material_a_name, getattr(stack, "tLayer", None)),
+            (self.material_b_name, getattr(stack, "bLayer", None)),
+        ):
+            for element in getattr(layer, "elements", ()):
+                energy_range = (float(element.E[0]), float(element.E[-1]))
+                outside = energies_outside(energy_range, energies_ev)
+                if outside:
+                    raise OpticalRangeError(
+                        f"{outside[0]:g} eV is outside the data for {name}, which covers "
+                        f"{energy_range[0]:g} to {energy_range[1]:g} eV.",
+                        material=name,
+                        table_id="xrt",
+                        energy_range_ev=energy_range,
+                        energies_ev=outside,
+                    )
+
     def reflectivity_vs_energy(
         self,
         energies_ev: Iterable[float] | Sequence[float],
@@ -425,7 +448,9 @@ class MultilayerReflectivity:
         order = int(bragg_order)
         stack = self._build_stack()
         rows: list[dict[str, float]] = []
-        for energy_ev in (float(value) for value in energies_ev):
+        energies = [float(value) for value in energies_ev]
+        self._require_covered(stack, energies)
+        for energy_ev in energies:
             bragg_deg = float(np.rad2deg(stack.get_Bragg_angle(energy_ev, order)))
             if angle_range is None:
                 peak_theta_est, peak_fwhm_est = _estimate_peak_from_prescan(

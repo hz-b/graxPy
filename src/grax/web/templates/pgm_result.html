@@ -16,6 +16,12 @@
     {% endif %}
   </div>
 </section>
+{% if run.optical_tables %}
+<section class="notice">
+  {% include "_optical_tables_used.html" %}
+</section>
+{% endif %}
+{% include "_old_result_warning.html" %}
 {% if active %}
 {% include '_run_monitor.html' %}
 {% else %}

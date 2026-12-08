@@ -9,6 +9,18 @@ import warnings
 
 import numpy as np
 
+from .optical_tables import (
+    COMBINE_SEPARATOR,
+    HENKE,
+    CombinedTable,
+    OpticalTable,
+    available_optical_tables,
+    combine_tables,
+    energies_outside,
+    get_optical_table,
+    material_key,
+)
+
 DATAFRAME_COLUMNS = ("Energy(eV)", "Delta", "Beta")
 CLASSICAL_ELECTRON_RADIUS_CM = 2.8179403262e-13
 PLANCK_C_EV_CM = 1.2398419843320026e-4
@@ -49,10 +61,156 @@ class MaterialSpec:
     Attributes:
         name: Material name or elemental symbol.
         density_g_cm3: Optional density override in grams per cubic centimeter.
+        table: Optical data to use. ``None`` (default) takes the Henke tables
+            where they cover the energy and a measured table otherwise;
+            ``"henke"`` forces Henke; a table id or :class:`OpticalTable` forces
+            that table. Density is not used with a table. Ids joined by ``+``
+            (``"henke+si-franta-2017"``) combine them: each energy takes the
+            first that covers it, and the density applies to Henke only.
     """
 
     name: str
     density_g_cm3: float | None = None
+    table: OpticalTable | str | None = None
+
+    def __post_init__(self) -> None:
+        """Replace a table id with its table, so workers receive the data."""
+
+        if isinstance(self.table, str) and COMBINE_SEPARATOR in self.table:
+            object.__setattr__(self, "table", _combined_from_id(self.name, self.table))
+        elif isinstance(self.table, str) and self.table != HENKE:
+            object.__setattr__(self, "table", get_optical_table(self.table))
+        if isinstance(self.table, OpticalTable) and material_key(self.table.material) != material_key(self.name):
+            raise ValueError(
+                f"Optical table {self.table.id!r} describes {self.table.material}, not {self.name}."
+            )
+
+    def __repr__(self) -> str:
+        # Henke data is the long-standing default, so it is left out to keep
+        # caches keyed on repr() valid.
+        table = f", table={self.table!r}" if isinstance(self.table, OpticalTable) else ""
+        return f"MaterialSpec(name={self.name!r}, density_g_cm3={self.density_g_cm3!r}{table})"
+
+
+def _combined_from_id(name: str, table_id: str) -> CombinedTable:
+    """Build the combined table named by ids joined with ``+``."""
+
+    parts = []
+    for part_id in table_id.split(COMBINE_SEPARATOR):
+        if part_id == HENKE:
+            energy_range = henke_energy_range(name)
+            if energy_range is None:
+                raise ValueError(f"There is no Henke data for {name}.")
+            parts.append((HENKE, energy_range, None))
+        else:
+            table = get_optical_table(part_id)
+            if material_key(table.material) != material_key(name):
+                raise ValueError(f"Optical table {part_id!r} describes {table.material}, not {name}.")
+            parts.append((part_id, table.energy_range_ev, table))
+    return combine_tables(material_key(name), parts)
+
+
+class OpticalRangeError(ValueError):
+    """Raised when an energy lies outside the optical data of a material.
+
+    Attributes:
+        material: Material name.
+        table_id: Table that does not cover the energy.
+        energy_range_ev: Range of that table, or ``None``.
+        energies_ev: Requested energies outside the range.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        material: str | None = None,
+        table_id: str | None = None,
+        energy_range_ev: tuple[float, float] | None = None,
+        energies_ev: tuple[float, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.material = material
+        self.table_id = table_id
+        self.energy_range_ev = energy_range_ev
+        self.energies_ev = energies_ev
+
+
+def henke_energy_range(material_name: str) -> tuple[float, float] | None:
+    """Return the energy range of the Henke data for an element or formula.
+
+    The range of a formula is the overlap of its elements. ``None`` means grax
+    has no Henke data for the name.
+    """
+
+    if _is_packaged_henke_symbol(material_name):
+        symbols = [_normalize_material_symbol(material_name)]
+    else:
+        try:
+            symbols = [symbol for symbol, _ in _parse_formula_terms(material_name)]
+        except ValueError:
+            return None
+    tables = [_load_henke_scattering_factors(symbol) for symbol in symbols]
+    return (
+        float(max(table.energy_ev[0] for table in tables)),
+        float(min(table.energy_ev[-1] for table in tables)),
+    )
+
+
+def material_energy_range(material: Any) -> tuple[float, float] | None:
+    """Return the energies covered by the data a material input would use.
+
+    For a material left on the default table choice this is the Henke range.
+    ``None`` means the range is unknown.
+    """
+
+    if _is_dataframe_like(material):
+        _validate_dataframe_columns(material)
+        energy = np.asarray(material["Energy(eV)"], dtype=float)
+        return float(np.min(energy)), float(np.max(energy))
+    if isinstance(material, MaterialSpec):
+        if isinstance(material.table, OpticalTable):
+            return material.table.energy_range_ev
+        return henke_energy_range(material.name)
+    if isinstance(material, str):
+        return henke_energy_range(material)
+    energies = getattr(material, "E", None)
+    if energies is None:
+        return None
+    return float(np.min(energies)), float(np.max(energies))
+
+
+def _require_covered(
+    energy_range_ev: tuple[float, float] | None,
+    photon_energy_ev: float,
+    *,
+    material: str,
+    table_id: str,
+    table_name: str,
+) -> None:
+    """Raise when one energy is outside a known range."""
+
+    if energy_range_ev is None or not energies_outside(energy_range_ev, photon_energy_ev):
+        return
+    low, high = energy_range_ev
+    message = (
+        f"{float(photon_energy_ev):g} eV is outside the {table_name} data for {material}, "
+        f"which covers {low:g} to {high:g} eV."
+    )
+    others = [
+        table
+        for table in available_optical_tables(material)
+        if table.id != table_id and table.covers(photon_energy_ev)
+    ]
+    if others:
+        message += " Tables covering this energy: " + ", ".join(table.id for table in others) + "."
+    raise OpticalRangeError(
+        message,
+        material=material,
+        table_id=table_id,
+        energy_range_ev=energy_range_ev,
+        energies_ev=(float(photon_energy_ev),),
+    )
 
 
 ELEMENT_DENSITIES_G_CM3: dict[str, float] = {
@@ -365,7 +523,9 @@ def resolve_refractive_index(
         return _interpolate_material_spec_index(material, photon_energy_ev)
 
     if isinstance(material, str):
-        return _interpolate_henke_index(material, photon_energy_ev)
+        if not _is_packaged_henke_symbol(material) and not available_optical_tables(material):
+            return _interpolate_henke_index(material, photon_energy_ev)  # Explains the name.
+        return _interpolate_material_spec_index(MaterialSpec(material), photon_energy_ev)
 
     get_refractive_index = getattr(material, "get_refractive_index", None)
     if callable(get_refractive_index):
@@ -374,6 +534,13 @@ def resolve_refractive_index(
             "Use a string material name, MaterialSpec, or a DataFrame-like optical-constants table instead.",
             FutureWarning,
             stacklevel=2,
+        )
+        _require_covered(
+            material_energy_range(material),
+            photon_energy_ev,
+            material=material_label(material),
+            table_id="xrt",
+            table_name="xrt",
         )
         refractive_index = np.asarray(get_refractive_index(photon_energy_ev))
         if refractive_index.size != 1:
@@ -412,6 +579,8 @@ def validate_material_input(
         return
 
     if isinstance(material, str):
+        if not _is_packaged_henke_symbol(material) and available_optical_tables(material):
+            return
         _validate_henke_material_name(material, field_name=field_name)
         return
 
@@ -534,6 +703,13 @@ def _validate_material_spec(
 ) -> None:
     """Validate one ``MaterialSpec`` for elemental or flat-formula use."""
 
+    if isinstance(material.table, OpticalTable):
+        return
+    if henke_energy_range(material.name) is None and available_optical_tables(material.name):
+        # A name known only through measured or user tables.
+        if material.density_g_cm3 is not None and float(material.density_g_cm3) <= 0.0:
+            raise ValueError("density_g_cm3 must be positive.")
+        return
     if _is_packaged_henke_symbol(material.name):
         _validate_henke_material_name(
             material.name,
@@ -626,6 +802,16 @@ def _available_henke_error_list() -> str:
     return ", ".join(available_material_symbols())
 
 
+def _is_number(text: str) -> bool:
+    """Return whether text parses as a float."""
+
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
 @lru_cache(maxsize=None)
 def _load_henke_scattering_factors(symbol: str) -> HenkeScatteringFactors:
     """Load one packaged elemental Henke table as raw scattering factors."""
@@ -644,6 +830,9 @@ def _load_henke_scattering_factors(symbol: str) -> HenkeScatteringFactors:
                 continue
             parts = line.split()
             if len(parts) < 3:
+                continue
+            if not energy_ev_values and not _is_number(parts[0]):
+                # Free-text title lines such as "mg, Z=12, ..." precede the data.
                 continue
             energy_ev = float(parts[0])
             f1 = float(parts[1])
@@ -782,6 +971,13 @@ def _interpolate_henke_index(
     symbol = _normalize_material_symbol(material_name)
     assert symbol is not None
     constants = _load_henke_optical_constants(symbol, density_g_cm3)
+    _require_covered(
+        (float(constants.energy_ev[0]), float(constants.energy_ev[-1])),
+        photon_energy_ev,
+        material=symbol,
+        table_id=HENKE,
+        table_name="Henke",
+    )
     return complex(
         1.0 - np.interp(photon_energy_ev, constants.energy_ev, constants.delta)
         + 1j * np.interp(photon_energy_ev, constants.energy_ev, constants.beta)
@@ -790,6 +986,44 @@ def _interpolate_henke_index(
 
 def _interpolate_material_spec_index(material: MaterialSpec, photon_energy_ev: float) -> complex:
     """Resolve one ``MaterialSpec`` as an elemental or compound material."""
+
+    table = material.table
+    if isinstance(table, CombinedTable):
+        index = table.part_index(photon_energy_ev)
+        if index is None:
+            raise OpticalRangeError(
+                f"{float(photon_energy_ev):g} eV is outside the combined tables for {material.name}.",
+                material=material.name,
+                table_id=table.id,
+                energy_range_ev=table.energy_range_ev,
+                energies_ev=(float(photon_energy_ev),),
+            )
+        table = table.parts[index] or HENKE
+    if isinstance(table, OpticalTable):
+        _require_covered(
+            table.energy_range_ev,
+            photon_energy_ev,
+            material=material.name,
+            table_id=table.id,
+            table_name=table.title,
+        )
+        return table.refractive_index(photon_energy_ev)
+
+    if table is None:
+        henke_range = henke_energy_range(material.name)
+        if henke_range is None or energies_outside(henke_range, photon_energy_ev):
+            tables = available_optical_tables(material.name)
+            for table in tables:
+                if table.covers(photon_energy_ev):
+                    return table.refractive_index(photon_energy_ev)
+            if henke_range is None and tables:
+                _require_covered(
+                    tables[0].energy_range_ev,
+                    photon_energy_ev,
+                    material=material.name,
+                    table_id=tables[0].id,
+                    table_name=tables[0].title,
+                )
 
     if _is_packaged_henke_symbol(material.name):
         return _interpolate_henke_index(
@@ -821,6 +1055,13 @@ def _interpolate_compound_formula_index(
     """Resolve one flat chemical formula by summing elemental Henke factors."""
 
     formula_terms = _parse_formula_terms(material_name)
+    _require_covered(
+        henke_energy_range(material_name),
+        photon_energy_ev,
+        material=material_name,
+        table_id=HENKE,
+        table_name="Henke",
+    )
     effective_density = _henke_density_or_error(material_name, density_g_cm3)
     molar_mass_g_mol = _compound_molar_mass_g_mol(formula_terms)
 
@@ -868,6 +1109,14 @@ def _interpolate_dataframe_index(material: Any, photon_energy_ev: float) -> comp
     energy = np.asarray(material["Energy(eV)"], dtype=float)
     delta = np.asarray(material["Delta"], dtype=float)
     beta = np.asarray(material["Beta"], dtype=float)
+    name = material_label(material)
+    _require_covered(
+        (float(np.min(energy)), float(np.max(energy))),
+        photon_energy_ev,
+        material=name,
+        table_id="dataframe",
+        table_name="supplied",
+    )
     return complex(
         1.0 - np.interp(photon_energy_ev, energy, delta)
         + 1j * np.interp(photon_energy_ev, energy, beta)
@@ -876,6 +1125,9 @@ def _interpolate_dataframe_index(material: Any, photon_energy_ev: float) -> comp
 
 __all__ = [
     "MaterialSpec",
+    "OpticalRangeError",
+    "henke_energy_range",
+    "material_energy_range",
     "available_material_symbols",
     "material_density_catalog",
     "material_density_g_cm3",

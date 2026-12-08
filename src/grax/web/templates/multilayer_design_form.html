@@ -111,6 +111,12 @@
     {% endfor %}
   </details>{% endif %}
 
+  {% if not grating_mode %}
+    {% set optical_context = "multilayer_design" %}
+    {% set optical_object_id = study.id if editing else "" %}
+    {% include "_optical_tables.html" %}
+  {% endif %}
+
   <div class="actions">
     {% if grating_mode %}
       <button class="button primary" type="submit">Save grating</button>
