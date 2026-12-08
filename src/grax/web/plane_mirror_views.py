@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from werkzeug.datastructures import MultiDict
+
+from grax.optical_checks import TableReport
 
 from .common import (
     _polarization_display_label,
 )
+from .energy_checks import check_inputs, with_tables
 from .grating_forms import (
     _default_density_text,
     _default_form_values,
@@ -22,6 +28,7 @@ from .plane_mirror import (
     compute_plane_mirror,
     custom_stack_from_form,
     parse_plane_mirror_options,
+    scan_energies,
 )
 
 
@@ -58,9 +65,35 @@ def _plane_mirror_page_defaults(stack_form: dict[str, Any], scan_form: dict[str,
     return defaults
 
 
-def _plane_mirror_result(form: Any) -> dict[str, Any]:
+def _plane_mirror_result(data_dir: Path, form: Any) -> dict[str, Any]:
     """Validate the plane-mirror form and compute its reflectivity curves."""
-    return compute_plane_mirror(_plane_mirror_stack(form), parse_plane_mirror_options(form))
+    options = parse_plane_mirror_options(form)
+    stack = with_tables(data_dir, form, _plane_mirror_stack(form), scan_energies(options))
+    return compute_plane_mirror(stack, options)
+
+
+def _plane_mirror_case_form(case: dict[str, Any]) -> MultiDict:
+    """Return one saved run case as the form that describes it."""
+    form = MultiDict()
+    for source in (case["stack"], case["scan"]):
+        for key, value in source.items():
+            for item in value if isinstance(value, list) else [value]:
+                form.add(key, item)
+    return form
+
+
+def _plane_mirror_table_report(data_dir: Path, form: Any, cases: list[dict[str, Any]]) -> TableReport:
+    """Check the optical data of every case of a run, with one table per material."""
+    requests = []
+    for case in cases:
+        case_form = _plane_mirror_case_form(case)
+        stack = _plane_mirror_stack(case_form)
+        energies = scan_energies(parse_plane_mirror_options(case_form))
+        # Tables have no gaps, so the ends of a scan decide whether they cover it.
+        requests.extend(
+            {"grating": stack, "energy_ev": float(energy)} for energy in (energies.min(), energies.max())
+        )
+    return check_inputs(data_dir, form, requests)
 
 
 def _plane_mirror_scan_parameter_details(scan_form: dict[str, Any]) -> list[tuple[str, str]]:

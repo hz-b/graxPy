@@ -31,10 +31,8 @@ from grax.materials import (
     material_density_catalog,
 )
 
-from ..common import (
-    _split_variation_values,
-)
 from ..context import WebContext
+from ..energy_checks import recorded_choices
 from ..files import read_json
 from ..grating_forms import (
     _custom_layer_rows,
@@ -58,18 +56,11 @@ from ..object_names import (
     rename_mirror_runs,
 )
 from ..plane_mirror_runs import (
-    MAX_TOTAL_SAMPLES as MAX_PLANE_MIRROR_RUN_SAMPLES,
-)
-from ..plane_mirror_runs import (
-    expand_variations as expand_plane_mirror_variations,
-)
-from ..plane_mirror_runs import (
     start_worker as start_plane_mirror_worker,
-)
-from ..plane_mirror_runs import (
-    total_sample_count as plane_mirror_sample_count,
+    plan_run as plan_plane_mirror_run,
 )
 from ..plane_mirror_views import (
+    _plane_mirror_table_report,
     _load_plane_mirror,
     _plane_mirror_page_defaults,
     _plane_mirror_result,
@@ -134,6 +125,19 @@ def register(app: Any, ctx: WebContext) -> None:
             message=str(request.args.get("message", "")).strip(),
             plotly_bundle=_plotly_bundle_text() if get_plotlyjs is not None else None,
         )
+
+    def require_mirror_optical_data(manifest: dict[str, Any]) -> list[dict[str, object]]:
+        """Refuse to compute a saved run again when its energies have no optical data.
+
+        Returns the record of the tables the run would use.
+        """
+        choices = recorded_choices(manifest.get("optical_tables"))
+        try:
+            report = _plane_mirror_table_report(active_data_dir(), choices, manifest["cases"])
+            report.raise_if_failed()
+        except (KeyError, TypeError, ValueError) as error:
+            abort(422, str(error))
+        return report.records()
 
     @app.get("/plane-mirror")
     def plane_mirror_page():
@@ -233,61 +237,11 @@ def register(app: Any, ctx: WebContext) -> None:
     @app.post("/plane-mirrors/<mirror_id>/runs")
     def plane_mirror_run_create(mirror_id: str):
         mirror = _load_plane_mirror(plane_mirror_store(), mirror_id)
-        from werkzeug.datastructures import MultiDict
-        excluded = {
-            "run_name", "variation_axes", "variation_coupled", "scan_name", "scan_label",
-            "axis_parameter", "axis_start", "axis_stop", "axis_points",
-            "coupled_left_parameter", "coupled_left_values",
-            "coupled_right_parameter", "coupled_right_values",
-        }
-        clean_form = MultiDict()
-        for key in request.form.keys():
-            if key in excluded:
-                continue
-            for value in request.form.getlist(key):
-                clean_form.add(key, value)
         try:
-            _, scan_form = split_plane_mirror_form(clean_form)
             stack_form = dict(mirror.get("stack_form", {}))
-            parse_plane_mirror_options(clean_form)
-            axis_rows = list(zip(
-                request.form.getlist("axis_parameter"),
-                request.form.getlist("axis_start"),
-                request.form.getlist("axis_stop"),
-                request.form.getlist("axis_points"),
-            ))
-            axes = []
-            for parameter, start, stop, points in axis_rows:
-                if parameter:
-                    axes.append({"parameter": parameter, "start": start, "stop": stop, "points": points})
-                elif start.strip() or stop.strip():
-                    raise ValueError("Choose a parameter for every independent range.")
-            coupled = []
-            for left, left_values, right, right_values in zip(
-                request.form.getlist("coupled_left_parameter"),
-                request.form.getlist("coupled_left_values"),
-                request.form.getlist("coupled_right_parameter"),
-                request.form.getlist("coupled_right_values"),
-            ):
-                if left or right or left_values.strip() or right_values.strip():
-                    if not left or not right:
-                        raise ValueError("Choose both parameters for every coupled value row.")
-                    coupled.append({left: _split_variation_values(left_values), right: _split_variation_values(right_values)})
-            cases = expand_plane_mirror_variations(scan_form, stack_form, json.dumps(axes), json.dumps(coupled))
-            for case in cases:
-                case_form = MultiDict()
-                for source in (case["stack"], case["scan"]):
-                    for key, value in source.items():
-                        for item in value if isinstance(value, list) else [value]:
-                            case_form.add(key, item)
-                _plane_mirror_stack(case_form)
-                parse_plane_mirror_options(case_form)
-            sample_total = sum(plane_mirror_sample_count(case["scan"]) for case in cases)
-            if sample_total > MAX_PLANE_MIRROR_RUN_SAMPLES:
-                raise ValueError(
-                    f"This run requests {sample_total:,} scan samples across all variations; "
-                    f"the limit is {MAX_PLANE_MIRROR_RUN_SAMPLES:,}."
-                )
+            scan_form, axes, coupled, cases = plan_plane_mirror_run(stack_form, request.form)
+            table_report = _plane_mirror_table_report(active_data_dir(), request.form, cases)
+            table_report.raise_if_failed()
             display_name = clean_name(
                 request.form.get("run_name") or f"{mirror['name']} · {scan_form.get('scan_mode', 'energy')} scan",
                 "Run name",
@@ -304,6 +258,7 @@ def register(app: Any, ctx: WebContext) -> None:
             "status": "queued", "completed_points": 0, "total_points": len(cases),
             "scan_details": _plane_mirror_scan_parameter_details(cases[0]["scan"]),
             "cases": cases, "artifacts": [],
+            "optical_tables": table_report.records(),
         }
         run_store().save(manifest)
         start_plane_mirror_worker(app, active_data_dir(), run_id)
@@ -378,6 +333,7 @@ def register(app: Any, ctx: WebContext) -> None:
             abort(409, "This run is already active.")
         if manifest.get("status") not in {"aborted", "error", "failed"}:
             abort(409, "Only an aborted or failed run can be resumed.")
+        require_mirror_optical_data(manifest)
         start_plane_mirror_worker(app, active_data_dir(), run_id, resume=True)
         return redirect(url_for("plane_mirror_run_detail", run_id=run_id))
 
@@ -390,10 +346,11 @@ def register(app: Any, ctx: WebContext) -> None:
             abort(409, "Abort this run before restarting it.")
         if manifest.get("status") not in {"completed", "aborted", "error", "failed"}:
             abort(409, "Wait for this run to finish or abort it before restarting.")
+        tables = require_mirror_optical_data(manifest)
         run_dir = active_data_dir() / "runs" / run_id
         (run_dir / "mirror_results.json").unlink(missing_ok=True)
         (run_dir / "plot.png").unlink(missing_ok=True)
-        manifest.update(status="queued", completed_points=0, error_text="", updated_at=datetime.now().isoformat(timespec="seconds"))
+        manifest.update(status="queued", completed_points=0, error_text="", optical_tables=tables, updated_at=datetime.now().isoformat(timespec="seconds"))
         run_store().save(manifest)
         start_plane_mirror_worker(app, active_data_dir(), run_id)
         return redirect(url_for("plane_mirror_run_detail", run_id=run_id))
@@ -481,7 +438,7 @@ def register(app: Any, ctx: WebContext) -> None:
                     form.add(key, value)
 
         try:
-            result = _plane_mirror_result(form)
+            result = _plane_mirror_result(active_data_dir(), form)
         except (KeyError, TypeError, ValueError):
             abort(404)
 
@@ -605,9 +562,9 @@ def register(app: Any, ctx: WebContext) -> None:
                 for key in request.form.keys():
                     for value in request.form.getlist(key):
                         form.add(key, value)
-                result = _plane_mirror_result(form)
+                result = _plane_mirror_result(active_data_dir(), form)
             else:
-                result = _plane_mirror_result(request.form)
+                result = _plane_mirror_result(active_data_dir(), request.form)
             return jsonify({"ok": True, **result})
         except (KeyError, TypeError, ValueError) as error:
             return jsonify({"ok": False, "error": str(error)}), 400
@@ -615,7 +572,7 @@ def register(app: Any, ctx: WebContext) -> None:
     @app.post("/plane-mirror/csv")
     def plane_mirror_download():
         try:
-            result = _plane_mirror_result(request.form)
+            result = _plane_mirror_result(active_data_dir(), request.form)
         except (KeyError, TypeError, ValueError) as error:
             abort(400, str(error))
         return Response(

@@ -19,6 +19,7 @@ from typing import Any, Callable, Literal
 import numpy as np
 
 from .materials import resolve_refractive_index
+from .optical_checks import apply_optical_tables, check_optical_tables
 from .stacks import BaseStack
 
 HC_EV_NM = 1239.8419843320026
@@ -172,6 +173,9 @@ def parratt_reflectivity(
         if np.any(scale <= 0.0):
             raise ValueError("thickness_scale must be > 0.")
 
+    table_report = check_optical_tables(stack, energies)
+    table_report.raise_if_failed()
+    stack = apply_optical_tables(stack, table_report)
     layers_bottom_up = stack.layer_sequence_bottom_up()
     sigmas_bottom_up = stack.interface_roughness_sigmas_bottom_up(float(roughness_sigma_nm))
     if any(sigma < 0.0 for sigma in sigmas_bottom_up):

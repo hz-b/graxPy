@@ -1,0 +1,8 @@
+{% if run.optical_tables %}
+<p>Optical data:</p>
+<ul class="optical-tables-used">
+  {% for table in run.optical_tables %}
+  <li>{{ table.material }}: {{ table.title }}{% if table.energy_range_ev %} ({{ "%g"|format(table.energy_range_ev[0]) }} to {{ "%g"|format(table.energy_range_ev[1]) }} eV){% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}

@@ -96,6 +96,7 @@ class SingleSimulationResult:
             in effect (including all Debye-Waller and no-roughness runs).
         solver: Electromagnetic solver that produced this result, ``"rcwa"`` or
             ``"neviere"``.
+        optical_tables: Record of the optical table used for each material.
         solver_options: Solver settings that produced this result, or ``None``
             when the solver takes none. Recorded so a checkpointed differential-
             method run is reproducible: the solver name alone does not pin the
@@ -145,6 +146,7 @@ class SingleSimulationResult:
     theta_tracking_used_previous_theta: bool = False
     theta_tracking_bragg_fallback_triggered: bool = False
     theta_tracking_continuity_rejected: bool = False
+    optical_tables: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def efficiency(self) -> float:

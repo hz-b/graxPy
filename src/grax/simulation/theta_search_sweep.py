@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     import matplotlib.pyplot as plt
 
 from ..gratings import BaseGrating
+from ..optical_checks import apply_optical_tables, check_optical_tables
 from .batch import (
     _case_payload,
     _run_payload,
@@ -222,6 +223,12 @@ def _update_adaptive_live_plot(
     return figure, axis
 
 
+def _table_ids(records: list[dict[str, object]]) -> dict[str, str]:
+    """Return ``{material: table id}`` from stored table records."""
+
+    return {str(record["material"]): str(record["table_id"]) for record in records}
+
+
 def run_multilayer_theta_search_sweep(
     *,
     grating: BaseGrating,
@@ -354,6 +361,9 @@ def run_multilayer_theta_search_sweep(
         raise ValueError("max_tracking_energy_step_ev must be finite and >= 0.0 when provided.")
     if not np.isfinite(retry_selected_efficiency_threshold) or retry_selected_efficiency_threshold < 0.0:
         raise ValueError("retry_selected_efficiency_threshold must be finite and >= 0.0.")
+    table_report = check_optical_tables(grating, energy_list)
+    table_report.raise_if_failed()
+    grating = apply_optical_tables(grating, table_report)
     simulation_api = _simulation_api()
     effective_workers = simulation_api._resolve_max_workers(max_workers)
 
@@ -396,9 +406,16 @@ def run_multilayer_theta_search_sweep(
                 logger.warning("Ignoring malformed adaptive metadata file during elapsed-time restore.")
         if resume:
             previous_elapsed_seconds = float(existing_metadata.get("cumulative_elapsed_seconds", 0.0) or 0.0)
+            previous_tables = _table_ids(existing_metadata.get("optical_tables") or [])
+            if previous_tables and previous_tables != _table_ids(table_report.records()):
+                raise ValueError(
+                    "The checkpoint was computed with other optical tables "
+                    f"({previous_tables}). Start a new run instead of resuming."
+                )
         metadata_payload = {
             "created": existing_metadata.get("created", current_run_started_at_iso) if resume else current_run_started_at_iso,
             "workflow": "multilayer_theta_search",
+            "optical_tables": table_report.records(),
             "requested_max_workers": max_workers,
             "resolved_max_workers": effective_workers,
             "theta_tracking_mode": theta_tracking_mode,

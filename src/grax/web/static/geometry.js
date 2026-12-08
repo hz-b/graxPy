@@ -67,8 +67,10 @@
 
   // Beam angles (measured from the surface) are mapped to a legible drawn angle.
   // The map is increasing, so the order of the beams on screen is the real one.
+  // Beams that cross the normal (angles above 90) are mirrored, so they are
+  // drawn on the incidence side of the normal.
   function drawnAngle(angleDeg) {
-    return 12 + 0.8 * angleDeg;
+    return angleDeg > 90 ? 180 - drawnAngle(180 - angleDeg) : 12 + 0.8 * angleDeg;
   }
 
   // Grazing exit angle of order m from cos(beta) = cos(alpha) - m*lambda/d, the
@@ -384,7 +386,8 @@
         add("beams", "order", label(hx + length * ex - 4, hy - length * ey + (orderAbove ? -8 : 22), `order ${p.order}`, "geo-ray-text geo-order-text", "end"));
         const outgoing = arc(hx, hy, 86, 0, -exit.f, "geo-arc geo-order-arc");
         add("angles", "order", outgoing.path);
-        add("angles", "order", label(hx + 110 * ex + 8, hy - 110 * ey + (orderAbove ? -10 : 20), `β = ${fmt(beta)}°`, "geo-angle-text geo-order-text", "start"));
+        const crossed = beta > 90;
+        add("angles", "order", label(hx + 110 * ex + (crossed ? -8 : 8), hy - 110 * ey + (orderAbove ? -10 : 20), `β = ${fmt(beta)}°`, "geo-angle-text geo-order-text", crossed ? "end" : "start"));
       } else if (finite(p.energyEv) && finite(p.grazingDeg)) {
         add("beams", "order", label(hx + 20, hy - 120, `order ${p.order} is evanescent`, "geo-ray-text geo-order-text", "start"));
       }

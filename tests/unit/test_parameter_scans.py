@@ -182,6 +182,18 @@ def test_constant_deviation_keeps_beam_deviation_fixed_and_solves_grating_equati
         assert period_nm * (np.cos(alpha) - np.cos(beta)) == pytest.approx(wavelength_nm)
 
 
+def test_constant_deviation_allows_the_beam_to_cross_the_grating_normal():
+    """Accept diffraction angles above 90 degrees, as in a normal-incidence mount."""
+    grating = build_grating_from_spec({**spec(), "period_lpermm": 1200})
+    (case,) = simulation.constant_deviation_cases(
+        grating=grating, energies_ev=[3.7], total_deviation_deg=15.0,
+    )
+    alpha = np.deg2rad(case["grazing_angle_deg"])
+    beta = np.deg2rad(case["diffraction_angle_deg"])
+    assert case["diffraction_angle_deg"] > 90.0
+    assert (1e6 / 1200) * (np.cos(alpha) - np.cos(beta)) == pytest.approx(1239.8 / 3.7)
+
+
 def test_constant_deviation_rejects_unphysical_angles():
     """Reject energy and deviation combinations without physical grazing angles."""
     grating = build_grating_from_spec(spec())

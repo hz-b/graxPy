@@ -31,6 +31,7 @@ from ..catalog import (
     _scan_run_rows,
 )
 from ..context import WebContext
+from ..energy_checks import check_inputs
 from ..files import remove_file, remove_tree
 from ..jobs import stop_job
 from ..persistence import (
@@ -55,6 +56,7 @@ from ..run_files import (
 from ..run_inputs import (
     _custom_grid_configuration_from_value,
     _custom_grid_from_form,
+    _parameter_scans_from_form,
     _worker_settings_from_form,
 )
 from ..run_jobs import (
@@ -283,6 +285,34 @@ def register(app: Any, ctx: WebContext) -> None:
             }
         )
 
+    def require_optical_data(manifest: dict, form: dict, workflow: str, energies) -> list:
+        """Refuse to resume or restart a run whose energies have no optical data.
+
+        Returns the record of the tables the run would use.
+        """
+        try:
+            if workflow == "custom_grid":
+                config = _custom_grid_configuration_from_value(
+                    manifest.get("custom_grid") or form.get("custom_grid_config")
+                )
+                cases = _custom_grid_from_form(form, dict(config["variants"][0]["spec"]))[1]
+            elif manifest.get("parameter_sweep"):
+                cases = _parameter_scans_from_form(form, manifest.get("grating_spec"), energies)[1]
+            else:
+                cases = None
+            data_dir = active_data_dir()
+            report = (
+                check_inputs(data_dir, form, cases)
+                if cases
+                else check_inputs(
+                    data_dir, form, build_grating_from_spec(manifest["grating_spec"]), energies
+                )
+            )
+            report.raise_if_failed()
+        except (TypeError, ValueError) as error:
+            abort(422, str(error))
+        return report.records()
+
     @app.post("/runs/<run_id>/resume")
     def resume_parameter_run(run_id: str):
         """Resume any checkpoint-backed run without changing its saved inputs."""
@@ -318,6 +348,7 @@ def register(app: Any, ctx: WebContext) -> None:
                 int(float(form.get("energy_points", 1))),
             )
         worker_mode, setting, requested = _worker_settings_from_form(form)
+        require_optical_data(manifest, form, workflow, energies)
         _update_manifest_fields(
             active_data_dir(),
             run_id,
@@ -354,10 +385,6 @@ def register(app: Any, ctx: WebContext) -> None:
         if _is_run_active(app, run_id):
             abort(409, "This run is already active. Abort it before restarting.")
         run_dir = active_data_dir() / "runs" / run_id
-        for child in run_dir.iterdir():
-            if child.name == "manifest.json":
-                continue
-            remove_tree(child) if child.is_dir() else remove_file(child)
         form = dict(manifest["run_input"])
         workflow = str(manifest.get("workflow", ""))
         if workflow in {"angle_sweep", "fixed_angle"}:
@@ -374,7 +401,12 @@ def register(app: Any, ctx: WebContext) -> None:
         else:
             energies = np.linspace(float(form.get("energy_start_ev", 100.0)), float(form.get("energy_stop_ev", 100.0)), int(float(form.get("energy_points", 1))))
         worker_mode, setting, requested = _worker_settings_from_form(form)
-        _update_manifest_fields(active_data_dir(), run_id, status="queued", error_text="", completed_points=0, cases=[], restart_count=int(manifest.get("restart_count", 0)) + 1)
+        tables = require_optical_data(manifest, form, workflow, energies)
+        for child in run_dir.iterdir():
+            if child.name == "manifest.json":
+                continue
+            remove_tree(child) if child.is_dir() else remove_file(child)
+        _update_manifest_fields(active_data_dir(), run_id, status="queued", error_text="", completed_points=0, cases=[], restart_count=int(manifest.get("restart_count", 0)) + 1, optical_tables=tables)
         _start_run_worker(
             app=app, data_dir=active_data_dir(), run_id=run_id,
             grating_id=manifest["grating_id"], grating_name=manifest["grating_name"],

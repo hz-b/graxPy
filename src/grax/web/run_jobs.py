@@ -18,6 +18,7 @@ from .common import (
     _run_id,
     _write_text_atomically,
 )
+from .energy_checks import cases_with_tables, check_inputs, with_tables
 from .custom_grid import (
     expand_custom_grid,
 )
@@ -71,18 +72,17 @@ from .runs import RunStore
 matplotlib.use("Agg")
 
 
-def _queue_run(
-    *,
-    app: Any,
-    data_dir: Path,
-    grating_id: str,
-    grating_name: str,
-    grating_spec: dict[str, Any],
-    grating: Any,
-    form: Any,
-) -> dict[str, Any]:
-    """Create a queued run manifest and start background execution."""
+def _plan_run_inputs(
+    form: Any, grating_spec: dict[str, Any]
+) -> tuple[Any, np.ndarray, dict[str, Any] | None, list[dict[str, Any]], Any, list[dict[str, Any]]]:
+    """Read the energies and cases a run form describes, without writing anything.
 
+    Returns:
+        The possibly completed form, energies, custom-grid configuration and
+        cases, and parameter-sweep configuration and cases.
+    """
+
+    sweep_cases: list[dict[str, Any]] = []
     workflow = str(form["workflow"])
     if workflow == "monochromator":
         prepared_config = _prepare_monochromator_cff_config(
@@ -92,9 +92,6 @@ def _queue_run(
         # getlist() to retain repeated form fields such as selected orders.
         form = form.copy() if hasattr(form, "copy") else dict(form)
         form["parameter_sweep_config"] = json.dumps(prepared_config)
-    run_id = _run_id(workflow, grating_id)
-    run_dir = data_dir / "runs" / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
     custom_config: dict[str, Any] | None = None
     custom_cases: list[dict[str, Any]] = []
     sweep = None
@@ -105,12 +102,6 @@ def _queue_run(
         energies = np.asarray([energy], dtype=float)
     elif workflow == "custom_grid":
         custom_config, custom_cases = _custom_grid_from_form(form, grating_spec)
-        _snapshot_custom_grid_afm_profiles(custom_config, run_dir)
-        custom_config, custom_cases = expand_custom_grid(
-            custom_config,
-            grating_spec,
-            defaults=_custom_grid_defaults_from_form(form),
-        )
         energies = np.asarray([case["energy_ev"] for case in custom_cases], dtype=float)
     elif workflow == "parameter_study" and str(form.get("study_energy_ev", "")).strip():
         energies = np.asarray([float(form["study_energy_ev"])], dtype=float)
@@ -129,6 +120,44 @@ def _queue_run(
         and parameter_scans.has_variations(parameter_scans.parse_config(form.get("parameter_sweep_config")))
     ):
         sweep, sweep_cases = _parameter_scans_from_form(form, grating_spec, energies)
+    return form, energies, custom_config, custom_cases, sweep, sweep_cases
+
+
+def _queue_run(
+    *,
+    app: Any,
+    data_dir: Path,
+    grating_id: str,
+    grating_name: str,
+    grating_spec: dict[str, Any],
+    grating: Any,
+    form: Any,
+) -> dict[str, Any]:
+    """Create a queued run manifest and start background execution."""
+
+    workflow = str(form["workflow"])
+    run_id = _run_id(workflow, grating_id)
+    run_dir = data_dir / "runs" / run_id
+    form, energies, custom_config, custom_cases, sweep, sweep_cases = _plan_run_inputs(
+        form, grating_spec
+    )
+    # Check the optical data before anything is written to the database.
+    cases = custom_cases or (sweep_cases if sweep is not None else None)
+    table_report = (
+        check_inputs(data_dir, form, cases)
+        if cases
+        else check_inputs(data_dir, form, grating, energies)
+    )
+    table_report.raise_if_failed()
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if custom_config is not None:
+        _snapshot_custom_grid_afm_profiles(custom_config, run_dir)
+        custom_config, custom_cases = expand_custom_grid(
+            custom_config,
+            grating_spec,
+            defaults=_custom_grid_defaults_from_form(form),
+        )
+    if sweep is not None:
         _snapshot_custom_grid_afm_profiles(sweep["grid"], run_dir)
         scan_form = {**dict(form), "parameter_sweep_config": sweep["grid"]}
         sweep, sweep_cases = _parameter_scans_from_form(scan_form, grating_spec, energies)
@@ -178,6 +207,7 @@ def _queue_run(
         ),
         "run_input": _run_input_from_form(form),
         "resume_count": 0,
+        "optical_tables": table_report.records(),
     }
     manifest["run_input"]["polarization"] = polarization
     manifest["run_input"]["solver"] = solver
@@ -383,7 +413,7 @@ def _execute_run_job(
                     temporary_plot_path.unlink(missing_ok=True)
 
             result = parameter_sweep.run_parameter_study(
-                grating=grating,
+                grating=with_tables(data_dir, form_data, grating, energies),
                 energies_ev=energies,
                 grazing_angle_deg=study_angle,
                 diffraction_order=diffraction_order,
@@ -440,6 +470,7 @@ def _execute_run_job(
             diffraction_order=diffraction_order,
             fourier_orders=fourier_orders,
         )
+        cases = cases_with_tables(data_dir, form_data, cases)
         runner = simulation.BatchSimulationRunner(
             diffraction_order=diffraction_order,
             fourier_orders=fourier_orders,

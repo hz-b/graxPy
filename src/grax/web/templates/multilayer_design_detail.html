@@ -60,6 +60,14 @@
 {# ------------------------------------------------------------------ #}
 {# Stage 1 — survey                                                    #}
 {# ------------------------------------------------------------------ #}
+{% with run = study %}{% include "_old_result_warning.html" %}{% endwith %}
+
+{% if study.optical_tables %}
+<section class="notice">
+  {% with run = study %}{% include "_optical_tables_used.html" %}{% endwith %}
+</section>
+{% endif %}
+
 <section class="stage-card" id="stage-survey">
   <div class="section-head">
     <div>

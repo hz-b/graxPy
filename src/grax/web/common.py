@@ -149,6 +149,7 @@ FRONTEND_SCRIPTS = tuple(
         "pgm",
         "object-transfer",
         "database-status",
+        "optical-tables",
     )
 )
 

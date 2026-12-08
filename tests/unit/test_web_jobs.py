@@ -16,9 +16,12 @@ from grax.web import files, jobs, plane_mirror_runs  # noqa: E402
 from grax.web.app import create_app  # noqa: E402
 from grax.web.multilayer_design_studies import MultilayerDesignStudyStore  # noqa: E402
 from grax.web.multilayer_jobs import _multilayer_design_job_key  # noqa: E402
+from grax.web.persistence import GratingStore  # noqa: E402
 from grax.web.run_state import _is_run_active  # noqa: E402
 from grax.web.runs import RunStore  # noqa: E402
 from tests.unit.test_web_multilayer_design import _create_study  # noqa: E402
+from tests.unit.test_web_optical_tables import GRATING as OPTICAL_GRATING  # noqa: E402
+from tests.unit.test_web_optical_tables import RUN as OPTICAL_RUN  # noqa: E402
 from tests.unit.test_web_plane_mirror import CUSTOM_FORM  # noqa: E402
 
 MIRROR_SCAN = {
@@ -276,6 +279,17 @@ def test_restarting_a_run_whose_csv_is_open_elsewhere_asks_to_close_it(
     monkeypatch.setattr(files, "_RETRY_SECONDS", 0.05)
     run_dir = _save_finished_grating_run(tmp_path)
     client = create_app(data_dir=tmp_path).test_client()
+    # A restart checks the saved inputs before clearing old results, so the run
+    # needs the grating and inputs a real run records.
+    assert client.post("/gratings", data=OPTICAL_GRATING).status_code == 302
+    grating = GratingStore(tmp_path / "saved_gratings").list()[0]
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest.update(
+        grating_id=grating["id"],
+        grating_spec=GratingStore(tmp_path / "saved_gratings").load(grating["id"]),
+        run_input=OPTICAL_RUN,
+    )
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     with (run_dir / "summary.csv").open("rb"):
         response = client.post("/runs/done-run/restart")

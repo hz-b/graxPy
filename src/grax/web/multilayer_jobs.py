@@ -124,6 +124,8 @@ def _execute_multilayer_design_job(
         manifest = store.load(study_id)
         config = build_design_config(store.study_dir(study_id), manifest["config"])
         designer = MultilayerGratingDesigner(config)
+        tables = designer.optical_table_report().records()
+        store.update(study_id, lambda saved: saved.update(optical_tables=tables))
 
         def _progress(report: Any) -> None:
             _update_active_run(app, key, completed_points=report.completed)

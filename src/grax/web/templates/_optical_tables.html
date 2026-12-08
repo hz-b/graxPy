@@ -1,0 +1,22 @@
+{# Which optical table each material of this form uses. Filled by optical-tables.js. #}
+<fieldset class="optical-tables" data-optical-tables data-check-url="{{ url_for('check_materials') }}" data-optical-context="{{ optical_context }}" data-optical-object-id="{{ optical_object_id | default('') }}" hidden>
+  <legend>Optical data</legend>
+  <p class="hint optical-automatic"><strong>Automatic:</strong> {{ optical_automatic_rule }}</p>
+  <p class="notice notice-error optical-error" role="alert" data-optical-error hidden></p>
+  <div class="optical-table-list" data-optical-list></div>
+  {# Shown under a material when its upload entry is chosen. No name attributes:
+     these inputs are not part of the run form around them. #}
+  <template data-optical-upload-template data-upload-url="{{ url_for('optical_table_add') }}">
+    <div class="optical-upload" data-optical-upload>
+      <p class="hint">A text file with a header line naming the columns: <code>energy_eV</code>, <code>wavelength_nm</code> or <code>wavelength_um</code>, then <code>n</code> and <code>k</code> or <code>delta</code> and <code>beta</code>.</p>
+      <label>File <input type="file" data-upload="table_file" accept=".csv,.txt,.dat,.nk"></label>
+      <label>Name <input data-upload="title" maxlength="120" placeholder="Optional"></label>
+      <label>Source <input data-upload="source" maxlength="300" placeholder="Optional: where the data come from"></label>
+      <div class="actions">
+        <button class="button primary" type="button" data-upload-add>Add and use</button>
+        <button class="button" type="button" data-upload-cancel>Cancel</button>
+      </div>
+      <p class="optical-upload-status" role="status" data-upload-status></p>
+    </div>
+  </template>
+</fieldset>

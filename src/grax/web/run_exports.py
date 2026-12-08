@@ -143,6 +143,8 @@ def _run_metadata_payload(manifest: dict[str, Any], run_dir: Path) -> dict[str, 
         payload["custom_grid"] = manifest.get("custom_grid") or run_input.get(
             "custom_grid_config"
         )
+    if manifest.get("optical_tables"):
+        payload["optical_tables"] = manifest["optical_tables"]
     if manifest.get("parameter_sweep"):
         payload["parameter_sweep"] = manifest["parameter_sweep"]
     return payload

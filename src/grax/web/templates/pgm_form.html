@@ -50,7 +50,7 @@
     </select>
   </label>
   <div class="plane-mirror-editor-layout">
-    <form class="form plane-mirror-form" data-pgm-grating-form data-grating-preview-form data-preview-url="{{ url_for('preview_grating') }}">
+    <form class="form plane-mirror-form" data-pgm-grating-form data-optical-prefix="grating." data-grating-preview-form data-preview-url="{{ url_for('preview_grating') }}">
       <div class="pgm-optic-fields" data-pgm-fields>
         {% with editor = grating_editor %}{% include "_pgm_grating_fields.html" %}{% endwith %}
       </div>
@@ -82,7 +82,7 @@
     </select>
   </label>
   <div class="plane-mirror-editor-layout">
-    <form class="form plane-mirror-form" data-pgm-mirror-form data-stack-preview-url="{{ url_for('plane_mirror_stack_preview') }}">
+    <form class="form plane-mirror-form" data-pgm-mirror-form data-optical-prefix="mirror." data-stack-preview-url="{{ url_for('plane_mirror_stack_preview') }}">
       <div class="pgm-optic-fields" data-pgm-fields>
         {% with editor = mirror_editor %}{% include "_pgm_mirror_fields.html" %}{% endwith %}
       </div>
@@ -174,6 +174,8 @@
     </div>
     <p class="subtle">The grating is solved at adaptive nodes and interpolated onto the displayed map.</p>
   </section>
+  {% set optical_context = "pgm" %}
+  {% include "_optical_tables.html" %}
   <p class="notice notice-error is-hidden" role="alert" tabindex="-1" data-pgm-error></p>
   <p class="notice is-hidden" role="status" data-pgm-saved-message></p>
   <div class="pgm-fields pgm-names">

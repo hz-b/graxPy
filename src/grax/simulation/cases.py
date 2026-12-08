@@ -140,6 +140,9 @@ def constant_deviation_cases(
     sides of the grating. Their sum is ``180° - total_deviation_deg``. In the
     normal-angle convention ``m λ = d (sin α_normal - sin β_normal)``; in this
     grazing-angle convention that is ``m λ = d (cos α - cos β)``.
+
+    The diffraction angle can exceed 90°, which means the diffracted beam is on
+    the same side of the grating normal as the incident beam.
     """
     if not np.isfinite(total_deviation_deg) or not 0 < total_deviation_deg < 180:
         raise ValueError("Total beam deviation 2θ must be between 0° and 180°.")
@@ -161,7 +164,9 @@ def constant_deviation_cases(
         delta = float(np.arcsin(np.clip(ratio, -1.0, 1.0)))
         alpha = half_sum - delta
         beta = half_sum + delta
-        if alpha < 0 or beta > np.pi / 2:
+        # beta above 90 degrees is physical: the diffracted beam has crossed the
+        # grating normal, as it does in a normal-incidence monochromator.
+        if alpha < 0 or beta < 0:
             raise ValueError(
                 f"No physical grazing angles satisfy the selected 2θ at {energy:g} eV."
             )

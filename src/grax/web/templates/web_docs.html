@@ -46,6 +46,12 @@
   <p>Use <strong>Export</strong> on a manage page, or on the home page, to save a grating, plane mirror, PGM or multilayer grating with the runs you select. Use <strong>Import</strong> on the home page to load such a file: GRAx recognizes the object type and lets you choose the runs. Caches and saved plots are not included.</p>
 </section>
 
+<section class="docs-section">
+  <h2>Optical data and energy ranges</h2>
+  <p>Every run form has an <strong>Optical data</strong> panel that names the table used for each material and the energies it covers. Henke data are used where they cover the whole run; below about 29 eV GRAx takes a measured table instead, and you can choose another. If no single table covers the run, GRAx combines them by energy and says which serves which range. An energy with no data turns its field red and the run does not start. Each material's menu offers Automatic, every table for it, and an upload of your own optical constants, which you can also add on the <strong>Optical data</strong> page. There you can plot n and k of every table, delete tables and download Palik data.</p>
+  <p>Measured films can differ from your coatings, and their density cannot be changed. Results made by earlier versions at energies without data carry a warning: calculate them again.</p>
+</section>
+
 <section class="docs-section docs-note">
   <h2>Useful input conventions</h2>
   <p>Angles are labelled in degrees and lengths in the units shown beside each field. Choose S (TE) or P (TM) polarization where available. Decimal fields follow your dot or comma preference. A field's mouse wheel changes its value only while it has focus and the pointer is over it.</p>

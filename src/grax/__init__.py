@@ -15,6 +15,9 @@ from .afm_grating import AFMGrating
 from .afm_preprocessing import AFMPreprocessing
 from .materials import (
     MaterialSpec,
+    OpticalRangeError,
+    henke_energy_range,
+    material_energy_range,
     available_material_symbols,
     material_density_catalog,
     material_density_g_cm3,
@@ -26,6 +29,25 @@ from .gratings import (
     LaminarGrating,
     ProfileGrating,
     SinusoidalGrating,
+)
+from .optical_tables import (
+    OpticalTable,
+    add_optical_table,
+    add_optical_table_directory,
+    available_optical_tables,
+    get_optical_table,
+    hidden_optical_tables,
+    install_optical_table,
+    load_optical_table,
+    remove_optical_table,
+    restore_optical_table,
+)
+from .optical_checks import (
+    TableCheck,
+    TableReport,
+    apply_optical_tables,
+    check_optical_tables,
+    clamped_by_earlier_versions,
 )
 from .simulation.core import normalize_polarization
 from .parameter_sweep import (
@@ -82,6 +104,24 @@ from .multilayer_design import (
 from .slag import SlagConfig, default_example_slag_config, run_example_slag, simulate_single_energy
 
 __all__ = [
+    "OpticalRangeError",
+    "OpticalTable",
+    "TableCheck",
+    "TableReport",
+    "add_optical_table",
+    "add_optical_table_directory",
+    "apply_optical_tables",
+    "available_optical_tables",
+    "check_optical_tables",
+    "clamped_by_earlier_versions",
+    "get_optical_table",
+    "hidden_optical_tables",
+    "install_optical_table",
+    "henke_energy_range",
+    "load_optical_table",
+    "material_energy_range",
+    "remove_optical_table",
+    "restore_optical_table",
     "AFMGrating",
     "AFMPreprocessing",
     "BaseGrating",

@@ -22,8 +22,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from grax.multilayer_design import MultilayerDesignConfig, ThetaSearchScanSettings
+from grax.multilayer_design import (
+    MultilayerDesignConfig,
+    MultilayerGratingDesigner,
+    ThetaSearchScanSettings,
+)
+from grax.optical_checks import TableReport
 
+from .energy_checks import TABLE_FIELD_PREFIX, table_choices
 from .files import locked, read_json, remove_tree, write_json_atomically
 from .persistence import _slugify
 
@@ -352,6 +358,8 @@ def parse_study_config(form: Any, base: dict[str, Any] | None = None) -> dict[st
         if raw.strip() == "" and spec.name not in _NULLABLE_FIELDS:
             continue
         _set_nested(config, spec.name, _coerce_field(spec, raw))
+    if any(str(key).startswith(TABLE_FIELD_PREFIX) for key in form):
+        config["optical_tables"] = table_choices(form)
     return config
 
 
@@ -367,6 +375,12 @@ def build_design_config(study_dir: Path, config: dict[str, Any]) -> MultilayerDe
         else:
             kwargs[key] = value
     return MultilayerDesignConfig(output_dir=study_dir, **kwargs)
+
+
+def design_table_report(study_dir: Path, config: dict[str, Any]) -> TableReport:
+    """Ask grax which optical tables a study config uses and whether they cover it."""
+
+    return MultilayerGratingDesigner(build_design_config(study_dir, config)).optical_table_report()
 
 
 def flatten_config_values(config: dict[str, Any]) -> dict[str, Any]:
@@ -421,6 +435,8 @@ def stages_invalidated_by(old: dict[str, Any], new: dict[str, Any]) -> tuple[str
     before = flatten_config_values(old)
     after = flatten_config_values(new)
     invalidated: set[str] = set()
+    if (old.get("optical_tables") or {}) != (new.get("optical_tables") or {}):
+        invalidated.update(STAGES)
     for spec in STUDY_FIELDS:
         if spec.name in _COSMETIC_FIELDS or before.get(spec.name) == after.get(spec.name):
             continue
@@ -719,6 +735,16 @@ def render_offline_script(manifest: dict[str, Any]) -> str:
         lines.append(")")
         by_section[prefix].append("\n".join(lines))
         constructor.append(f"    {key}={constant},")
+
+    choices = dict(config.get("optical_tables") or {})
+    if choices:
+        by_section["Shared"].append(f"OPTICAL_TABLES = {choices!r}")
+        constructor.append("    optical_tables=OPTICAL_TABLES,")
+        if any("user-" in table_id or "palik-" in table_id for table_id in choices.values()):
+            by_section["Shared"].append(
+                "# Copy the workspace's materials folder next to this script.\n"
+                "grax.add_optical_table_directory(Path(__file__).resolve().parent / \"materials\")"
+            )
 
     sections: list[str] = []
     for prefix, title, note in _SCRIPT_SECTIONS:

@@ -19,6 +19,7 @@ import numpy as np
 
 from .._threads import single_threaded_blas
 from ..gratings import BaseGrating
+from ..optical_checks import apply_optical_tables, check_optical_tables
 from ..solvers import res0, res1, res2, res2_dm
 from ..solvers.neviere import NeviereOptions, build_grating_epsilon_sampler, coerce_neviere_options
 from ._memory import PeakMemorySampler, format_memory_mb
@@ -381,9 +382,12 @@ def run_simulation(
     Returns:
         Single-case simulation result.
     """
-
     if not isinstance(grating, BaseGrating):
         raise TypeError("grating must derive from BaseGrating.")
+    # Fixes the table onto materials that Henke does not cover at this energy.
+    table_report = check_optical_tables(grating, float(energy_ev))
+    table_report.raise_if_failed()
+    grating = apply_optical_tables(grating, table_report)
     if roughness_sigma_nm is not None and roughness_sigma_nm < 0.0:
         raise ValueError("roughness_sigma_nm must be >= 0 when provided.")
     if roughness_sigma_nm is not None and grating.roughness is not None:
@@ -529,6 +533,7 @@ def run_simulation(
             solver_options=(
                 resolved_solver_options.to_dict() if solver == "neviere" else None
             ),
+            optical_tables=table_report.records(),
         )
 
     _log_simulation_memory_usage(

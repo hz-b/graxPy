@@ -6,7 +6,7 @@ import csv
 import json
 from collections.abc import Callable, Sequence
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from matplotlib.ticker import FuncFormatter
 
 from .gratings import BaseGrating
+from .optical_checks import apply_optical_tables, check_optical_tables
 from .simulation import GratingSimulation
 from .simulation.core import normalize_polarization
 from .solvers.common import NumbaBackendUnavailableError
@@ -82,6 +83,7 @@ class ParameterStudyResult:
         x_resolution_values: Horizontal discretization sweep values.
         z_resolution_values: Vertical discretization sweep values.
         results: Ordered per-energy study results.
+        optical_tables: Record of the optical table used for each material.
     """
 
     energies_ev: np.ndarray
@@ -91,6 +93,7 @@ class ParameterStudyResult:
     x_resolution_values: np.ndarray
     z_resolution_values: np.ndarray
     results: list[ParameterStudyEnergyResult]
+    optical_tables: list[dict[str, object]] = field(default_factory=list)
 
 
 def get_default_parameter_study_ranges() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -218,6 +221,9 @@ def run_parameter_study(
         dtype=float,
     )
     energies = np.asarray(energies_ev, dtype=float)
+    table_report = check_optical_tables(grating, energies)
+    table_report.raise_if_failed()
+    grating = apply_optical_tables(grating, table_report)
     results: list[ParameterStudyEnergyResult] = []
     csv_output_dir = Path(output_dir) if output_dir is not None else None
     default_fourier = int(np.min(fourier_values))
@@ -426,6 +432,7 @@ def run_parameter_study(
         x_resolution_values=x_values,
         z_resolution_values=z_values,
         results=results,
+        optical_tables=table_report.records(),
     )
 
 

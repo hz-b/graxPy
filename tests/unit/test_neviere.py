@@ -36,6 +36,7 @@ from grax.solvers.neviere import (
     build_grating_epsilon_sampler,
     coerce_neviere_options,
 )
+from grax.optical_checks import map_materials
 from grax.stacks import MultilayerStack
 from tests.optical_constants import OpticalConstantsTable
 from tests.simulation_helpers import AU, C, CR, PT, SI
@@ -1380,8 +1381,17 @@ def test_neviere_p_polarised_survives_a_very_small_grazing_angle() -> None:
     right before the native crash.
     """
 
+    def extended(table: OpticalConstantsTable) -> OpticalConstantsTable:
+        # The test constants stop at 6 keV; hold their last values up to 10 keV.
+        return OpticalConstantsTable(
+            energy_ev=np.append(table.energy_ev, 1.0e4),
+            delta=np.append(table.delta, table.delta[-1]),
+            beta=np.append(table.beta, table.beta[-1]),
+            name=table.name,
+        )
+
     result = run_simulation(
-        grating=_multilayer_grating(),
+        grating=map_materials(_multilayer_grating(), extended),
         energy_ev=9428.571428571428,
         grazing_angle_deg=0.03,
         diffraction_order=2,

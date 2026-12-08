@@ -995,6 +995,8 @@ def test_browser_runs_real_two_point_energy_sweep_and_downloads_csv(
     page.locator("select[name='max_workers_mode']").select_option("manual")
     page.locator("input[name='max_workers']").fill("1")
     page.get_by_role("button", name="Run sweep").click()
+    # The form is sent once the optical data of the typed energies is checked.
+    page.wait_for_url("**/runs/*")
 
     run_id = page.url.rstrip("/").rsplit("/", 1)[-1]
     deadline = time.monotonic() + 90
@@ -1263,3 +1265,85 @@ def test_form_posted_from_another_site_is_rejected(website, chromium: Browser) -
         assert grating.is_file()
     finally:
         context.close()
+
+
+@pytest.mark.browser
+def test_browser_marks_an_energy_without_optical_data(website, browser_page: Page) -> None:
+    """An energy no table covers turns its field red and the run does not start."""
+    base_url, data_dir = website
+    page = browser_page
+    page.goto(f"{base_url}/gratings/new")
+    page.locator("input[name='name']").fill("CI optical data")
+    page.locator("select[name='grating_type']").select_option("blazed")
+    page.locator("input[name='period_lpermm']").fill("1200")
+    page.locator("input[name='blaze_angle_deg']").fill("6")
+    page.locator("select[name='stack_type']").select_option("single_layer")
+    page.locator("input[name='substrate_material']").fill("Si")
+    page.locator("input[name='layer_material']").fill("Al")
+    page.locator("input[name='layer_thickness_nm']").fill("60")
+    page.get_by_role("button", name="Save grating").click()
+    expect(page.get_by_role("heading", name="CI optical data")).to_be_visible(timeout=20_000)
+
+    page.locator("select[name='workflow']").select_option("energy_sweep")
+    start = page.locator("input[name='energy_start_ev']")
+    start.fill("0.001")
+    page.locator("input[name='energy_stop_ev']").fill("10")
+    panel = page.locator("[data-optical-tables]")
+    expect(panel.locator("[data-optical-error]")).to_contain_text("eV")
+    expect(start).to_have_class(re.compile("is-invalid"))
+    page.get_by_role("button", name="Run sweep").click()
+    page.wait_for_timeout(500)
+    assert "/gratings/" in page.url
+    expect(start).to_have_value("0.001")
+    assert not list((data_dir / "runs").glob("*/manifest.json"))
+
+    start.fill("8")
+    expect(panel.locator("[data-optical-error]")).to_be_hidden()
+    expect(start).not_to_have_class(re.compile("is-invalid"))
+    expect(panel).to_contain_text("Rakic")
+
+    page.locator("input[name='energy_stop_ev']").fill("100")
+    expect(panel).to_contain_text("Combining tables")
+    expect(panel.locator("[data-optical-error]")).to_be_hidden()
+
+    # Each material's menu uploads a table for it without leaving the run form.
+    table = data_dir.parent / "mine.csv"
+    table.write_text("energy_eV,delta,beta\n1,0.1,0.01\n200,0.001,0.0001\n", encoding="utf-8")
+    silicon = panel.locator("select[name='optical_table__Si']")
+    silicon.select_option(label="Upload your own table…")
+    expect(silicon).to_have_value("")
+    panel.locator('[data-upload="table_file"]').set_input_files(table)
+    panel.locator('[data-upload="title"]').fill("My silicon")
+    # Another field triggers a new check, which must keep what was picked.
+    page.locator("input[name='energy_stop_ev']").fill("90")
+    expect(panel).to_contain_text("to 90 eV")
+    panel.locator('[data-upload="title"]').press("Enter")
+    expect(panel).to_contain_text("Using My silicon")
+    expect(silicon.locator("option:checked")).to_contain_text("My silicon")
+    expect(panel.locator("[data-optical-upload]")).to_have_count(0)
+    expect(start).to_have_value("8")
+    assert not list((data_dir / "runs").glob("*/manifest.json"))
+
+
+@pytest.mark.browser
+def test_browser_plots_n_and_k_of_a_table_with_log_axes(website, browser_page: Page) -> None:
+    """Plot a table from the list and switch each axis to logarithmic."""
+    base_url, _ = website
+    page = browser_page
+    page.goto(f"{base_url}/materials")
+    page.locator("tr", has_text="al-rakic-1995").get_by_role("button", name="Plot").click()
+    n_plot = page.locator("[data-plot='n']")
+    k_plot = page.locator("[data-plot='k']")
+    expect(n_plot.locator(".main-svg").first).to_be_visible(timeout=20_000)
+    expect(k_plot.locator(".main-svg").first).to_be_visible()
+
+    axis_types = """(node) => { const plot = node.querySelector('[data-plot-area]');
+        return [plot._fullLayout.xaxis.type, plot._fullLayout.yaxis.type]; }"""
+    assert n_plot.evaluate(axis_types) == ["linear", "log"]  # Log y is on to start with.
+    k_plot.get_by_label("Log x").check()
+    n_plot.get_by_label("Log y").uncheck()
+    assert k_plot.evaluate(axis_types) == ["log", "log"]
+    assert n_plot.evaluate(axis_types) == ["linear", "linear"]
+
+    page.locator("tr", has_text="al-rakic-1995").get_by_role("button", name="Plot").click()
+    expect(n_plot).to_have_count(0)

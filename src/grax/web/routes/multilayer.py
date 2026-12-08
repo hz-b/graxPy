@@ -37,6 +37,7 @@ from ..multilayer_design_studies import (
     SURVEY_CELL_WARNING_THRESHOLD,
     MultilayerDesignStudyStore,
     build_design_config,
+    design_table_report,
     downstream_stages,
     flatten_config_values,
     offline_script_filename,
@@ -260,9 +261,9 @@ def register(app: Any, ctx: WebContext) -> None:
                 else None
             )
             config = parse_study_config(request.form, base=base)
-            build_design_config(
+            design_table_report(
                 app.config["GRAx_DATA_DIR"] / "multilayer_designs" / "_validate", config
-            )
+            ).raise_if_failed()
         except (TypeError, ValueError) as error:
             abort(400, str(error))
         study = _design_store().create(
@@ -330,7 +331,7 @@ def register(app: Any, ctx: WebContext) -> None:
             config = parse_study_config(request.form, base=manifest["config"])
             # Geometry and coating belong to the grating; edit them there.
             config.update(_grating_or_404(str(manifest["grating_id"]))["config"])
-            build_design_config(store.study_dir(study_id), config)
+            design_table_report(store.study_dir(study_id), config).raise_if_failed()
         except (TypeError, ValueError) as error:
             abort(400, str(error))
         # Results computed under the old parameters are kept but flagged, so it
