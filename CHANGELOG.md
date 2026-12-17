@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Solver performance
+- RCWA calculates thin layers directly, speeding up fine depth grids with many Fourier orders.
+- Fixed-energy angle sweeps reuse the grating profile and Fourier coefficients, reducing setup time at each angle.
+- RCWA saves memory on fine grids by caching layer boundary matrices only for repeated slices.
+- New accuracy checks compare multilayer diffraction results across photon energies and near diffraction cutoffs.
+
 ## 0.6.4
 
 ### New features
