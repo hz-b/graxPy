@@ -19,8 +19,9 @@ import logging
 from contextlib import nullcontext as _nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from time import perf_counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
 import numpy as np
@@ -221,9 +222,6 @@ def res1(
             _profiler.set_metadata("texture_count", len(textures))
             _profiler.set_metadata("input_texture_count", len(textures))
             _profiler.set_metadata("harmonic_count", harmonic_count)
-        unique_signatures = {_texture_signature_for_metadata(texture, period) for texture in textures}
-        if _profiler is not None:
-            _profiler.set_metadata("unique_texture_signatures", len(unique_signatures))
         texture_cache: dict[tuple[Any, ...], Texture1D] = {}
         converted: list[Texture1D] = []
         cache_hits = 0
@@ -255,6 +253,7 @@ def res1(
             if _profiler is not None:
                 _profiler.add_detail_count("texture_conversion_cache_misses", 1)
         if _profiler is not None:
+            _profiler.set_metadata("unique_texture_signatures", len(texture_cache))
             _profiler.set_metadata("texture_conversion_cache_hits", cache_hits)
             _profiler.set_metadata("texture_conversion_cache_misses", cache_misses)
     return Res1Result(
@@ -671,6 +670,15 @@ class LayerFieldOperators:
     inv_epsilon_conv: np.ndarray | None
 
 
+@lru_cache(maxsize=256)
+def _cached_inverse(coefficients: bytes, orders: tuple[int, ...]) -> np.ndarray:
+    """Reuse angle-independent TM inverses, keyed by exact Fourier data."""
+    matrix = _convolution_matrix(np.frombuffer(coefficients, dtype=np.complex128), np.asarray(orders))
+    inverse = np.linalg.inv(matrix)
+    inverse.flags.writeable = False
+    return inverse
+
+
 def layer_field_operators(
     *,
     texture: Texture1D,
@@ -700,10 +708,10 @@ def layer_field_operators(
     """
 
     basis_size = len(orders)
-    epsilon_conv = _convolution_matrix(texture.epsilon_fourier, orders)
     if polarization == 1:
+        epsilon_conv = _convolution_matrix(texture.epsilon_fourier, orders)
         operator = kx_matrix_sq - (k0**2) * epsilon_conv
-        if np.any(np.isnan(operator)) or np.any(np.isinf(operator)):
+        if not np.isfinite(operator).all():
             raise ValueError("Layer operator contains NaN/Inf values")
         return LayerFieldOperators(
             operator=operator,
@@ -717,13 +725,19 @@ def layer_field_operators(
     # a1 = inv([1/eps])
     # The correct eigenproblem is a1*a2 (not a2*a1), consistent with
     # dH/dz = ik0*a1*E_x and dE_x/dz = ik0*a2*H -> d2H/dz2 = -k0^2*a1*a2*H.
-    kx_diag = np.diag(kx)
     inv_epsilon_conv_tm = _convolution_matrix(texture.inv_epsilon_fourier, orders)
-    inv_eps_matrix = np.linalg.inv(epsilon_conv)
-    inv_inveps_matrix = np.linalg.inv(inv_epsilon_conv_tm)
-    a2 = kx_diag @ inv_eps_matrix @ kx_diag - (k0**2) * np.eye(basis_size)
+    # Limit retained matrices to about 15 MiB per process, even on large scans.
+    if basis_size <= 61 and len(texture.epsilon_fourier) <= 121 and len(texture.inv_epsilon_fourier) <= 121:
+        key = tuple(orders.tolist())
+        inv_eps_matrix = _cached_inverse(np.asarray(texture.epsilon_fourier, complex).tobytes(), key)
+        inv_inveps_matrix = _cached_inverse(np.asarray(texture.inv_epsilon_fourier, complex).tobytes(), key)
+    else:
+        inv_eps_matrix = np.linalg.inv(_convolution_matrix(texture.epsilon_fourier, orders))
+        inv_inveps_matrix = np.linalg.inv(inv_epsilon_conv_tm)
+    a2 = kx[:, None] * inv_eps_matrix * kx
+    a2.flat[::basis_size + 1] -= k0**2
     operator = inv_inveps_matrix @ a2
-    if np.any(np.isnan(operator)) or np.any(np.isinf(operator)):
+    if not np.isfinite(operator).all():
         raise ValueError("Layer operator contains NaN/Inf values")
     return LayerFieldOperators(
         operator=operator,
@@ -731,6 +745,40 @@ def layer_field_operators(
         first_order_b=a2,
         inv_epsilon_conv=inv_epsilon_conv_tm,
     )
+
+
+def _stack_response(
+    blocks: Iterator[np.ndarray],
+    admittance: np.ndarray,
+    profiler: SolverProfiler | None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Eliminate interfaces from the substrate upwards for top incidence.
+
+    At each step G_bottom = Y F_bottom. The lower block row gives
+    F_bottom = (Y - B22)^-1 B21 F_top. Track only the new admittance
+    and the map from the current top field to the substrate field.
+    """
+    n = len(admittance)
+    transmission = None
+    for block in blocks:
+        if profiler is not None:
+            profiler.add_detail_count("layer_cascade_pair_calls", 1)
+        with profiler.record("layer_block_cascade_pair") if profiler is not None else _nullcontext():
+            matrix = admittance - block[n:, n:]
+            rhs = block[n:, :n]
+            # Some LAPACK implementations crash on non-finite solve inputs.
+            if not (np.isfinite(matrix).all() and np.isfinite(rhs).all()):
+                raise ValueError("interface-response cascade produced non-finite values")
+            with profiler.record("layer_cascade_pair_solve") if profiler is not None else _nullcontext():
+                response = np.linalg.solve(matrix, rhs)
+            with profiler.record("layer_cascade_pair_multiply") if profiler is not None else _nullcontext():
+                coupling = block[:n, n:] @ response
+                transmission = response if transmission is None else transmission @ response
+            with profiler.record("layer_cascade_pair_assemble") if profiler is not None else _nullcontext():
+                admittance = block[:n, :n] + coupling
+                if not (np.isfinite(admittance).all() and np.isfinite(transmission).all()):
+                    raise ValueError("interface-response cascade produced non-finite values")
+    return admittance, transmission
 
 
 def solve_stack_from_layer_blocks(
@@ -785,9 +833,8 @@ def solve_stack_from_layer_blocks(
         derivative_top = 1j * np.diag(kz_top / n_top**2)
         derivative_bottom = 1j * np.diag(kz_bottom / n_bottom**2)
 
-    stack_boundary: np.ndarray | None = None
-    with _profiler.record("layer_propagation_cascade") if _profiler is not None else _nullcontext():
-        for thickness, texture in layers:
+    def blocks_from_bottom() -> Iterator[np.ndarray]:
+        for thickness, texture in reversed(layers):
             block = layer_block_fn(
                 thickness=thickness,
                 texture=texture,
@@ -802,19 +849,12 @@ def solve_stack_from_layer_blocks(
                 _profiler.add_detail_count("layer_boundary_blocks_constructed", 1)
                 _profiler.update_detail_peak("layer_boundary_block_temp_peak", 1.0)
                 _profiler.update_detail_peak("layer_boundary_block_bytes_peak", float(block.nbytes))
-            if stack_boundary is None:
-                stack_boundary = block
-                continue
-            stack_boundary = _cascade_boundary_pair(
-                stack_boundary,
-                block,
-                basis_size,
-                _profiler=_profiler,
-            )
-    top_stack_admittance = _top_admittance_from_boundary_block(
-        stack_boundary=stack_boundary,
-        derivative_bottom=derivative_bottom,
-    )
+            yield block
+
+    with _profiler.record("layer_propagation_cascade") if _profiler is not None else _nullcontext():
+        top_stack_admittance, transmission = _stack_response(
+            blocks_from_bottom(), derivative_bottom, _profiler
+        )
 
     incident = np.zeros(basis_size, dtype=complex)
     incident[np.where(orders == 0)[0][0]] = 1.0
@@ -825,12 +865,7 @@ def solve_stack_from_layer_blocks(
             (derivative_top - top_stack_admittance) @ incident,
         )
     top_field = incident + reflected_amplitude
-    transmitted_amplitude = _bottom_field_from_boundary_block(
-        top_field=top_field,
-        stack_boundary=stack_boundary,
-        derivative_bottom=derivative_bottom,
-        _profiler=_profiler,
-    )
+    transmitted_amplitude = top_field if transmission is None else transmission @ top_field
 
     incident_kz = kz_top[np.where(orders == 0)[0][0]]
     if polarization == 1:

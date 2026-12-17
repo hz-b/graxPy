@@ -2004,3 +2004,38 @@ def test_case_execution_result_round_trip_preserves_fractional_orders() -> None:
     assert np.unique(restored.orders).size == fractional_orders.size
 
 
+
+
+def test_angle_reuse_tracks_geometry_material_and_solver_inputs(monkeypatch):
+    from copy import deepcopy
+    from tests.unit.test_neviere import _sinusoidal_grating
+
+    grating = deepcopy(_sinusoidal_grating())
+    cache = simulation_core_module._angle_cache
+    monkeypatch.setattr(cache, "entry", None, raising=False)
+
+    def solve(angle, polarization="s", energy=300, orders=5):
+        return run_simulation(
+            grating=grating, energy_ev=energy, grazing_angle_deg=angle,
+            fourier_orders=orders, polarization=polarization,
+        ).efficiency_all
+
+    solve(5)
+    first = cache.entry
+    assert first is not None
+    reused = solve(6, "p")
+    assert cache.entry is first
+    cache.entry = None
+    np.testing.assert_allclose(solve(6, "p"), reused, rtol=1e-12, atol=1e-14)
+    previous = cache.entry
+    grating.z_points_nm[2] += 1
+    solve(6)
+    assert cache.entry is not previous
+    previous = cache.entry
+    grating.substrate_material.delta *= 0.9
+    solve(6)
+    assert cache.entry is not previous
+    previous = cache.entry
+    solve(6, energy=310)
+    assert cache.entry is not previous
+    assert solve(6, energy=310, orders=6).size == 13

@@ -7,6 +7,7 @@ import dataclasses
 import importlib
 import inspect
 import logging
+from threading import local
 import warnings
 import weakref
 from collections.abc import Iterable, Iterator, Sequence
@@ -19,6 +20,8 @@ import numpy as np
 
 from .._threads import single_threaded_blas
 from ..gratings import BaseGrating
+from ..materials import resolve_refractive_index
+from ..stacks import MultilayerStack
 from ..optical_checks import apply_optical_tables, check_optical_tables
 from ..solvers import res0, res1, res2, res2_dm
 from ..solvers.neviere import NeviereOptions, build_grating_epsilon_sampler, coerce_neviere_options
@@ -232,6 +235,44 @@ def _log_simulation_memory_usage(
     )
 
 
+# One prepared profile per thread. Keep angle-dependent solver state local.
+_angle_cache = local()
+
+
+def _angle_profile_key(grating: BaseGrating, energy: float, orders: int, backend: str):
+    """Snapshot the inputs to deterministic low-memory texture generation."""
+    if (type(grating).__module__ != "grax.gratings" or grating.roughness is not None
+            or "build_textures" in vars(grating)):
+        return None
+    stack = grating.resolved_stack()
+    if type(stack).__module__ != "grax.stacks":
+        return None
+
+    # Compare optical values, not object identity. Tables and sampled profiles
+    # can be edited in place between two calls.
+    indices = {}
+
+    def index(material):
+        if id(material) not in indices:
+            indices[id(material)] = resolve_refractive_index(material, energy)
+        return indices[id(material)]
+
+    if isinstance(stack, MultilayerStack):
+        layers = tuple(zip(map(index, stack.bilayer_materials_bottom_up),
+                           stack.bilayer_thicknesses_bottom_up))
+        cap = (index(stack.top_cap_material) if stack.top_cap_material is not None
+               and stack.top_cap_thickness_nm > 0 else None)
+        coating = (layers, stack.d_period_nm, stack.n_bilayers, cap, stack.top_cap_thickness_nm)
+    else:
+        coating = tuple((index(m), d) for m, d in stack.layer_sequence_bottom_up())
+    points = tuple(np.asarray(a, dtype=float).tobytes() for a in grating.profile_points())
+    return (
+        energy, orders, backend, type(grating), grating.period_nm, grating.profile_depth_nm(),
+        grating.x_resolution_nm, grating.z_resolution_nm, points, type(stack),
+        index(stack.substrate_material), coating,
+    )
+
+
 def _run_single_realization(
     grating: BaseGrating,
     *,
@@ -257,24 +298,34 @@ def _run_single_realization(
 
     wavelength_nm = 1239.8 / float(energy_ev)
     k_parallel = np.sin(np.deg2rad(90.0 - float(grazing_angle_deg)))
-    with _profiler.record("texture_generation") if _profiler is not None else _nullcontext():
-        textures, profile = grating.build_textures(
-            float(energy_ev),
-            n_inc=1.0 + 0.0j,
-            _memory_mode=_memory_mode,
-        )
-
     parm = res0(1 if polarization == "s" else -1)
-    aa = res1(
-        wavelength_nm,
-        effective_period_nm,
-        textures,
-        effective_fourier_orders,
-        k_parallel,
-        parm,
-        _profiler=_profiler,
-        _fourier_backend=backend,
-    )
+    key = None
+    if _profiler is None and _memory_mode == "low_memory":
+        key = _angle_profile_key(grating, float(energy_ev), effective_fourier_orders, backend)
+    entry = getattr(_angle_cache, "entry", None)
+    if key is not None and entry is not None and entry[0] == key:
+        _, prepared, profile = entry
+        aa = dataclasses.replace(prepared, beta0=float(k_parallel), polarization=parm.polarization)
+    else:
+        with _profiler.record("texture_generation") if _profiler is not None else _nullcontext():
+            textures, profile = grating.build_textures(
+                float(energy_ev),
+                n_inc=1.0 + 0.0j,
+                _memory_mode=_memory_mode,
+            )
+
+        aa = res1(
+            wavelength_nm,
+            effective_period_nm,
+            textures,
+            effective_fourier_orders,
+            k_parallel,
+            parm,
+            _profiler=_profiler,
+            _fourier_backend=backend,
+        )
+        if key is not None:
+            _angle_cache.entry = (key, aa, profile)
     if solver == "neviere":
         epsilon_sampler = None
         if solver_options.z_sampling == "continuous":

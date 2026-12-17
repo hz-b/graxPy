@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- RCWA runs faster with fine depth grids and many Fourier orders, and fixed-energy angle sweeps reuse the grating profile and Fourier coefficients.
+- Added numerical checks for fine-grid multilayer gratings across photon energies and near diffraction cutoffs.
+
 ## 0.6.4
 
 ### New features

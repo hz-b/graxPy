@@ -1,8 +1,8 @@
 """Rigorous coupled-wave (modal) solver for 1D gratings.
 
-Each finite layer is treated as z-invariant, its Fourier-space field operator is
-eigen-decomposed once, and the resulting modal admittances are assembled into a
-Dirichlet-to-Neumann interface-response block. Blocks are cascaded by the shared
+Each finite layer is treated as z-invariant. Thin layers can use matrix
+series directly, while thicker patterned layers use an eigendecomposition.
+The resulting Dirichlet-to-Neumann blocks are cascaded by the shared
 routine in :mod:`grax.solvers.common`, which also extracts the diffraction
 efficiencies.
 
@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections import Counter
 from contextlib import nullcontext as _nullcontext
+from math import factorial
 from time import perf_counter
 
 import numpy as np
@@ -168,15 +170,36 @@ def _solve_modal_stack(
     layers: list[tuple[float, Texture1D]],
     _profiler: SolverProfiler | None = None,
 ):
-    """Solve one 1D stack using eigen-decomposed modal layer blocks."""
+    """Solve one 1D stack using modal layer blocks."""
 
+    # At a half-wave resonance the two boundary terms have poles that
+    # cancel only in exact arithmetic. Insert an internal interface away
+    # from the nodes so each slab has a well-conditioned boundary block.
+    k0 = 2 * np.pi / wavelength
+    kx = k0 * beta0 + 2 * np.pi * orders / period
+    stable_layers = []
+    for thickness, texture in layers:
+        n = texture.homogeneous_index
+        if n is not None:
+            phase = thickness * np.sqrt((k0 * n)**2 - kx**2 + 0j)
+            near_pole = (np.abs(phase.real) > 1) & (np.abs(phase.imag) < 1e-6)
+            if np.any(np.abs(np.sin(phase.real[near_pole])) < 1e-6):
+                first = thickness / np.sqrt(2.0)
+                stable_layers.append((first, texture))
+                thickness -= first
+        stable_layers.append((thickness, texture))
+
+    # A fine mesh may have hundreds of distinct slices. Retain dense
+    # matrices only when the same texture occurs again in this stack.
+    occurrences = Counter(id(texture) for _, texture in stable_layers)
     eigen_cache: EigenCache = {}
     boundary_block_cache: BoundaryBlockCache = {}
 
     def layer_block_fn(**kwargs: object) -> np.ndarray:
+        repeated = occurrences[id(kwargs["texture"])] > 1
         return _layer_boundary_block(
-            eigen_cache=eigen_cache,
-            boundary_block_cache=boundary_block_cache,
+            eigen_cache=eigen_cache if repeated else {},
+            boundary_block_cache=boundary_block_cache if repeated else {},
             **kwargs,  # type: ignore[arg-type]
         )
 
@@ -188,7 +211,7 @@ def _solve_modal_stack(
         n_top=n_top,
         n_bottom=n_bottom,
         polarization=polarization,
-        layers=layers,
+        layers=stable_layers,
         layer_block_fn=layer_block_fn,
         _profiler=_profiler,
     )
@@ -216,13 +239,9 @@ def _layer_boundary_block(
         raise ValueError(f"Fourier orders too large: {basis_size} modes. "
                         "Try reducing fourier_orders to 50 or less.")
 
-    boundary_cache_key = (
-        texture.signature,
-        float(thickness),
-        tuple(int(order) for order in orders),
-        float(k0),
-        int(polarization),
-    )
+    # Both caches live for one stack, with fixed orders, angle and polarization.
+    cache_key = texture.signature
+    boundary_cache_key = (cache_key, float(thickness))
     cached_block = boundary_block_cache.get(boundary_cache_key)
     if cached_block is not None:
         if _profiler is not None:
@@ -230,6 +249,26 @@ def _layer_boundary_block(
         return cached_block
     if _profiler is not None:
         _profiler.add_detail_count("layer_boundary_block_cache_misses", 1)
+
+    # In a uniform slab each Fourier order is already an independent mode.
+    if texture.homogeneous_index is not None:
+        epsilon = texture.homogeneous_index ** 2
+        q_squared = kx**2 - k0**2 * epsilon
+        if not np.isfinite(q_squared).all():
+            raise ValueError("Layer operator contains NaN/Inf values")
+        q = np.sqrt(q_squared + 0j)
+        scale = 1 / epsilon if polarization == -1 else 1
+        admittance = scale * _modal_q_coth(q, thickness)
+        coupling = scale * _modal_q_csch(q, thickness)
+        block = np.zeros((2 * basis_size, 2 * basis_size), dtype=complex)
+        idx = np.arange(basis_size)
+        lower = idx + basis_size
+        block[idx, idx] = -admittance
+        block[idx, lower] = coupling
+        block[lower, idx] = -coupling
+        block[lower, lower] = admittance
+        boundary_block_cache[boundary_cache_key] = block
+        return block
 
     with _profiler.record("layer_operator_build") if _profiler is not None else _nullcontext():
         operators = layer_field_operators(
@@ -243,12 +282,6 @@ def _layer_boundary_block(
         operator = operators.operator
         inv_epsilon_conv_tm = operators.inv_epsilon_conv
 
-    cache_key = (
-        texture.signature,
-        tuple(int(order) for order in orders),
-        float(k0),
-        int(polarization),
-    )
     if _profiler is not None:
         operator_key = hashlib.sha1(operator.tobytes()).hexdigest()
         _profiler.add_unique_value("layer_operator_unique", operator_key)
@@ -257,32 +290,41 @@ def _layer_boundary_block(
         _profiler.add_detail_count("layer_operator_calls", 1)
         _profiler.update_detail_peak("layer_operator_rows_peak", float(operator.shape[0]))
         _profiler.update_detail_peak("layer_operator_cols_peak", float(operator.shape[1]))
-    if cache_key in eigen_cache:
-        eigenvalues, eigenvectors = eigen_cache[cache_key]
+    direct = None
+    if basis_size >= 41:
+        with _profiler.record("layer_direct_matrices") if _profiler is not None else _nullcontext():
+            direct = _thin_layer_matrices(operator, thickness)
+    if direct is not None:
+        admittance, coupling = direct
         if _profiler is not None:
-            _profiler.add_detail_count("layer_eigensolve_cache_hits", 1)
+            _profiler.add_detail_count("layer_direct_matrix_calls", 1)
     else:
+        if cache_key in eigen_cache:
+            eigenvalues, eigenvectors = eigen_cache[cache_key]
+            if _profiler is not None:
+                _profiler.add_detail_count("layer_eigensolve_cache_hits", 1)
+        else:
+            if _profiler is not None:
+                _profiler.add_detail_count("layer_eigensolve_cache_misses", 1)
+            with _profiler.record("layer_eigensolve") if _profiler is not None else _nullcontext():
+                t0 = perf_counter() if _profiler is not None else None
+                eigenvalues, eigenvectors = np.linalg.eig(operator)
+                if _profiler is not None and t0 is not None:
+                    _profiler.add_detail_timing("layer_eigensolve_call", perf_counter() - t0)
+            eigen_cache[cache_key] = (eigenvalues, eigenvectors)
         if _profiler is not None:
-            _profiler.add_detail_count("layer_eigensolve_cache_misses", 1)
-        with _profiler.record("layer_eigensolve") if _profiler is not None else _nullcontext():
-            t0 = perf_counter() if _profiler is not None else None
-            eigenvalues, eigenvectors = np.linalg.eig(operator)
-            if _profiler is not None and t0 is not None:
-                _profiler.add_detail_timing("layer_eigensolve_call", perf_counter() - t0)
-        eigen_cache[cache_key] = (eigenvalues, eigenvectors)
-    if _profiler is not None:
-        _profiler.increment("layer_eigensolve_calls")
+            _profiler.increment("layer_eigensolve_calls")
 
-    with _profiler.record("layer_modal_values") if _profiler is not None else _nullcontext():
-        q_values = np.sqrt(eigenvalues + 0j)
-        q_coth = _modal_q_coth(q_values, thickness)
-        q_csch = _modal_q_csch(q_values, thickness)
-    with _profiler.record("layer_modal_matrices") if _profiler is not None else _nullcontext():
-        t0 = perf_counter() if _profiler is not None else None
-        admittance, coupling = _modal_function_matrices(eigenvectors, q_coth, q_csch)
-        if _profiler is not None and t0 is not None:
-            _profiler.add_detail_timing("layer_modal_matrices_call", perf_counter() - t0)
-            _profiler.add_detail_count("layer_modal_matrices_calls", 1)
+        with _profiler.record("layer_modal_values") if _profiler is not None else _nullcontext():
+            q_values = np.sqrt(eigenvalues + 0j)
+            q_coth = _modal_q_coth(q_values, thickness)
+            q_csch = _modal_q_csch(q_values, thickness)
+        with _profiler.record("layer_modal_matrices") if _profiler is not None else _nullcontext():
+            t0 = perf_counter() if _profiler is not None else None
+            admittance, coupling = _modal_function_matrices(eigenvectors, q_coth, q_csch)
+            if _profiler is not None and t0 is not None:
+                _profiler.add_detail_timing("layer_modal_matrices_call", perf_counter() - t0)
+                _profiler.add_detail_count("layer_modal_matrices_calls", 1)
     with _profiler.record("layer_block_assembly") if _profiler is not None else _nullcontext():
         if polarization == -1 and inv_epsilon_conv_tm is not None:
             # TM: block tracks [H; E_x] where E_x = [1/eps] @ dH/dz
@@ -295,6 +337,51 @@ def _layer_boundary_block(
         block[basis_size:, basis_size:] = admittance
     boundary_block_cache[boundary_cache_key] = block
     return block
+
+
+def _thin_layer_matrices(
+    operator: np.ndarray, thickness: float,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Evaluate the two modal functions without diagonalizing a thin layer.
+
+    For X = d² A, C = cosh(sqrt(X)), S = sinh(sqrt(X))/sqrt(X),
+    the boundary matrices are S^-1 [C, I] / d. Both series are entire.
+    At ||X||_inf <= 1 the degree-9 tail of C is below 5e-19 and
+    ||S - I||_inf <= sinh(1) - 1, so the solve is well conditioned.
+    """
+    x = operator * thickness**2
+    norm = np.linalg.norm(x, ord=np.inf)
+    if not np.isfinite(norm) or norm > 1:
+        return None
+
+    # At very fine z resolution evaluate the quotients directly. Their
+    # degree-5 tails are bounded by 4*r**6/(1-r), r = ||X|| / pi²,
+    # from the partial fractions of coth and csch.
+    if norm <= 0.01:
+        x2 = x @ x
+        x3 = x2 @ x
+        identity = np.eye(len(x))
+        a = x / 3 - x2 / 45 + x3 @ (
+            identity * (2 / 945) - x / 4725 + x2 * (2 / 93555)
+        )
+        b = -x / 6 + x2 * (7 / 360) + x3 @ (
+            identity * (-31 / 15120) + x * (127 / 604800) - x2 * (73 / 3421440)
+        )
+        a.flat[::len(x) + 1] += 1
+        b.flat[::len(x) + 1] += 1
+        return a / thickness, b / thickness
+
+    identity = np.eye(len(x), dtype=complex)
+    c = identity.copy()
+    s = identity.copy()
+    power = x
+    for k in range(1, 10):
+        c += power * (1 / factorial(2 * k))
+        s += power * (1 / factorial(2 * k + 1))
+        if k < 9:
+            power = power @ x
+    solved = np.linalg.solve(s, np.hstack((c, identity))) / thickness
+    return solved[:, :len(x)], solved[:, len(x):]
 
 
 def _modal_q_coth(q_values: np.ndarray, thickness: float) -> np.ndarray:
@@ -346,11 +433,6 @@ def _modal_function_matrices(
     split_index = eigenvectors.shape[0]
     first_result = solved[:, :split_index].T
     second_result = solved[:, split_index:].T
-    if (
-        np.any(np.isnan(first_result))
-        or np.any(np.isinf(first_result))
-        or np.any(np.isnan(second_result))
-        or np.any(np.isinf(second_result))
-    ):
+    if not np.isfinite(solved).all():
         raise ValueError("Modal layer function produced NaN/Inf values")
     return first_result, second_result

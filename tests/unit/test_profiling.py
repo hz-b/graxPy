@@ -755,12 +755,18 @@ def test_blazed_multilayer_optimized_cascade_matches_legacy_cascade() -> None:
         _memory_mode="low_memory",
     )
 
-    # Patch the defining module, not the ``grax.rcwa_1d`` alias: the solvers call
-    # the name they resolve in ``grax.solvers.common``, so rebinding the alias
-    # would silently leave the optimized cascade in place.
-    original_cascade = solvers_common._cascade_boundary_pair
+    def legacy_response(blocks, derivative, profiler):
+        ordered = list(reversed(list(blocks)))
+        boundary = ordered[0]
+        n = len(derivative)
+        for block in ordered[1:]:
+            boundary = _legacy_cascade_boundary_pair(boundary, block, n)
+        response = np.linalg.solve(derivative - boundary[n:, n:], boundary[n:, :n])
+        return boundary[:n, :n] + boundary[:n, n:] @ response, response
+
+    original_response = solvers_common._stack_response
     try:
-        solvers_common._cascade_boundary_pair = _legacy_cascade_boundary_pair
+        solvers_common._stack_response = legacy_response
         legacy = run_simulation(
             grating=grating,
             energy_ev=500.0,
@@ -770,7 +776,7 @@ def test_blazed_multilayer_optimized_cascade_matches_legacy_cascade() -> None:
             _memory_mode="low_memory",
         )
     finally:
-        solvers_common._cascade_boundary_pair = original_cascade
+        solvers_common._stack_response = original_response
 
     assert optimized.selected_efficiency == pytest.approx(
         legacy.selected_efficiency,
@@ -961,3 +967,28 @@ def test_batch_runner_defaults_to_numba_backend() -> None:
     runner = BatchSimulationRunner()
 
     assert runner.backend == "numba"
+
+
+def test_tm_angle_sweep_reuses_only_identical_fourier_data():
+    from grax.solvers.common import _cached_inverse, layer_field_operators
+
+    orders = np.arange(-3, 4)
+    _cached_inverse.cache_clear()
+
+    def operator(angle, index):
+        aa = res1(4.0, 100.0, [[[25.0, 75.0], [1.0, index]]], 3, angle, res0(-1))
+        kx = angle + orders * 0.01
+        return layer_field_operators(
+            texture=aa.textures[0], orders=orders, k0=1.0,
+            kx=kx, kx_matrix_sq=np.diag(kx**2), polarization=-1,
+        ).operator
+
+    first = operator(0.99, 0.98)
+    second = operator(0.95, 0.98)
+    assert _cached_inverse.cache_info().hits == 2
+    assert not np.allclose(first, second)
+    changed = operator(0.95, 0.97)
+    assert _cached_inverse.cache_info().misses == 4
+    _cached_inverse.cache_clear()
+    np.testing.assert_allclose(changed, operator(0.95, 0.97))
+    np.testing.assert_allclose(second, operator(0.95, 0.98))
