@@ -8,6 +8,14 @@
 - Do not change the package version in `pyproject.toml` during ordinary development. The release tool owns version updates.
 - A changelog section may be prepared for the next release without changing `pyproject.toml`.
 
+## Solver performance benchmarks
+
+- Match the benchmark to the claim. Use a few points to screen ideas and measure interactive latency. Before claiming a faster long sweep, run the full relevant validation sweep on both revisions. If only a subset is feasible, label the result preliminary and state the point count. Never extrapolate a short-batch speedup to a full sweep.
+- Separate fixed costs from sustained throughput. JIT compilation, worker startup, first-point calibration and partially filled worker rounds can dominate short batches. For example, changing worker selection saved 21–34% on 3–12 multilayer RCWA points, but the 1,727-point batch took 11:54 versus 11:59 on the baseline. Both versions already had the same solver optimizations.
+- Record the baseline commit, candidate changes, hardware, OS, solver, grid, Fourier orders and point set. Keep inputs and numerical accuracy targets identical. For parallel changes, compare serial, automatic and representative fixed worker counts. Record actual concurrency and distinguish cold starts, warm caches and reused processes.
+- Report end-to-end wall time separately from solver batch time and steady-state points per second. Include absolute times alongside speedups. Repeat close results before claiming a gain. Flag sleep, restarts or competing load and exclude interrupted runs from speed comparisons.
+- Verify case completeness, failures, duplicate IDs and all diffraction orders against the baseline using stated tolerances. Match by case and order because parallel execution can change completion order. If the geometry or numerical method changes, also check convergence against a finer or independent reference.
+
 ## Bug fixes and website testing
 
 - Unless the user instructs otherwise, create or switch to the `bug-fixes` branch before fixing a bug, and do the bug-fix work there. Reuse that branch if it already exists.
