@@ -20,6 +20,7 @@ from contextlib import nullcontext as _nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
+from itertools import islice
 from time import perf_counter
 from collections.abc import Callable, Iterator
 from typing import Any, Literal
@@ -294,14 +295,20 @@ def prepare_layer_stack(
         raise ValueError("The Python port expects homogeneous superstrate and substrate textures.")
 
     compressed: list[tuple[float, Texture1D]] = []
+    signatures = {}
+    previous = None
     for thickness, texture_index in zip(thicknesses[1:-1], texture_indices[1:-1]):
         if thickness <= 0:
             continue
         texture = aa.textures[int(texture_index)]
-        if compressed and compressed[-1][1].signature == texture.signature:
+        if texture_index not in signatures:
+            signatures[texture_index] = texture.signature
+        signature = signatures[texture_index]
+        if previous == signature:
             compressed[-1] = (compressed[-1][0] + float(thickness), texture)
         else:
             compressed.append((float(thickness), texture))
+        previous = signature
 
     return top_texture.homogeneous_index, bottom_texture.homogeneous_index, compressed
 
@@ -679,6 +686,58 @@ def _cached_inverse(coefficients: bytes, orders: tuple[int, ...]) -> np.ndarray:
     return inverse
 
 
+def _dominant_inverse(matrix: np.ndarray) -> np.ndarray | None:
+    """Invert a near-diagonal Toeplitz matrix using its first row and column."""
+    n = len(matrix)
+    diagonal = matrix[0, 0]
+    off = 0.0
+    for i in range(1, n):
+        off += abs(matrix[0, i]) + abs(matrix[i, 0])
+    # Bound the condition number by (1 + 0.25)/(1 - 0.25) for
+    # every leading submatrix, including during the bordering steps.
+    if not (np.isfinite(diagonal) and off < 0.25 * abs(diagonal)) or abs(diagonal) < 1e-8:
+        return None
+
+    # Extend the first column and first row of the inverse one order at
+    # a time. Reversing the row gives the last column by persymmetry.
+    f = np.zeros(n, dtype=np.complex128)
+    b = np.zeros_like(f)
+    f[0] = b[0] = 1 / diagonal
+    for k in range(1, n):
+        u = 0j
+        v = 0j
+        for j in range(k):
+            u += matrix[k - j, 0] * f[j]
+            v += matrix[0, k - j] * b[j]
+        scale = 1 / (1 - u * v)
+        for j in range(k + 1):
+            a, c = f[j], b[k - j]
+            f[j] = (a - u * c) * scale
+            b[k - j] = (c - v * a) * scale
+
+    # Gohberg-Semencul displacement recurrence along each diagonal.
+    result = np.empty_like(matrix)
+    result[0] = b
+    result[:, 0] = f
+    for i in range(1, n):
+        for j in range(1, n):
+            result[i, j] = result[i - 1, j - 1] + (f[i] * b[j] - b[n - i] * f[n - j]) / f[0]
+    return result
+
+
+if njit is not None:
+    _dominant_inverse = njit(cache=True)(_dominant_inverse)
+
+
+def _tm_inverse(matrix: np.ndarray, orders: np.ndarray) -> np.ndarray:
+    """Use the structured inverse only for uniformly spaced, tested bases."""
+    if njit is not None and 62 <= len(orders) <= 101 and np.all(np.diff(orders) == 1):
+        result = _dominant_inverse(matrix)
+        if result is not None and np.isfinite(result).all():
+            return result
+    return np.linalg.inv(matrix)
+
+
 def layer_field_operators(
     *,
     texture: Texture1D,
@@ -733,7 +792,9 @@ def layer_field_operators(
         inv_inveps_matrix = _cached_inverse(np.asarray(texture.inv_epsilon_fourier, complex).tobytes(), key)
     else:
         inv_eps_matrix = np.linalg.inv(_convolution_matrix(texture.epsilon_fourier, orders))
-        inv_inveps_matrix = np.linalg.inv(inv_epsilon_conv_tm)
+        # Preserve the dense inverse in a2, where subtracting k0² near
+        # grazing incidence amplifies small errors in the diagonal.
+        inv_inveps_matrix = _tm_inverse(inv_epsilon_conv_tm, orders)
     a2 = kx[:, None] * inv_eps_matrix * kx
     a2.flat[::basis_size + 1] -= k0**2
     operator = inv_inveps_matrix @ a2
@@ -781,6 +842,30 @@ def _stack_response(
     return admittance, transmission
 
 
+@dataclass(frozen=True)
+class RepeatedLayers:
+    """A contiguous run of identical periods counted from the substrate."""
+
+    start: int
+    size: int
+    count: int
+
+    def fold(self, blocks: Iterator[np.ndarray], n: int, profiler: SolverProfiler | None):
+        """Consume one period, then emit the binary powers needed for the run."""
+        yield from islice(blocks, self.start)
+        cell = next(blocks)
+        for above in islice(blocks, self.size - 1):
+            cell = _cascade_boundary_pair(above, cell, n, _profiler=profiler)
+        count = self.count
+        while count:
+            if count & 1:
+                yield cell
+            count >>= 1
+            if count:
+                cell = _cascade_boundary_pair(cell, cell, n, _profiler=profiler)
+        yield from blocks
+
+
 def solve_stack_from_layer_blocks(
     *,
     wavelength: float,
@@ -792,6 +877,7 @@ def solve_stack_from_layer_blocks(
     polarization: int,
     layers: list[tuple[float, Texture1D]],
     layer_block_fn: LayerBlockFunction,
+    repeat: RepeatedLayers | None = None,
     _profiler: SolverProfiler | None = None,
 ) -> tuple[DiffractionResult, DiffractionResult]:
     """Solve one 1D stack from per-layer interface-response blocks.
@@ -813,6 +899,7 @@ def solve_stack_from_layer_blocks(
         polarization: ``1`` for TE, ``-1`` for TM.
         layers: Finite layers as ``(thickness, texture)`` pairs, top to bottom.
         layer_block_fn: Callable returning one layer's interface-response block.
+        repeat: Optional run represented by a single copy in layers.
         _profiler: Optional solver profiler.
 
     Returns:
@@ -852,9 +939,10 @@ def solve_stack_from_layer_blocks(
             yield block
 
     with _profiler.record("layer_propagation_cascade") if _profiler is not None else _nullcontext():
-        top_stack_admittance, transmission = _stack_response(
-            blocks_from_bottom(), derivative_bottom, _profiler
-        )
+        blocks = blocks_from_bottom()
+        if repeat is not None:
+            blocks = repeat.fold(blocks, basis_size, _profiler)
+        top_stack_admittance, transmission = _stack_response(blocks, derivative_bottom, _profiler)
 
     incident = np.zeros(basis_size, dtype=complex)
     incident[np.where(orders == 0)[0][0]] = 1.0

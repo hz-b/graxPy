@@ -7,7 +7,7 @@ import pytest
 
 from grax import RoughnessSpec
 from grax.gratings import BlazedGrating, DoubleBlazedGrating, LaminarGrating, SinusoidalGrating
-from grax.materials import material_label
+from grax.materials import material_label, resolve_refractive_index
 from grax.stacks import (
     LayerSpec,
     MultilayerStack,
@@ -947,3 +947,137 @@ def test_plot_material_colors_distinguish_cr_and_c_in_multilayer_like_custom_sta
 
     color_by_label = {label: color for label, color in zip(labels, colors)}
     assert color_by_label["Cr"] != color_by_label["C"]
+
+
+@pytest.mark.parametrize("dz", [0.01, 0.02, 0.04, 0.1])
+def test_multilayer_grid_includes_crest_and_preserves_existing_samples(dz):
+    stack = MultilayerStack(
+        substrate_material=SI, material_a=CR, material_b=C, top_material=C,
+        d_period_nm=4.8, n_bilayers=2, gamma=0.4,
+        top_cap_material=PT, top_cap_thickness_nm=0.35,
+    )
+    grating = SinusoidalGrating(
+        period_lpermm=2500, depth_nm=5.0, x_resolution_nm=5,
+        z_resolution_nm=dz, coating_stack=stack,
+    )
+    grid = grating._build_solver_z_grid(stack)
+    old_top = 5.0 + 2 * 4.8 + (0.35 + 25 * dz)
+    old_grid = np.linspace(old_top, 0, round(old_top / dz) + 1)
+    np.testing.assert_array_equal(grid[-len(old_grid):], old_grid)
+    if dz == 0.1:
+        np.testing.assert_array_equal(grid, old_grid)
+    crest = 5.0 + 1.0 + 2 * 4.8 + 0.35
+    assert grid[0] > crest
+    assert np.all(np.diff(grid) < 0)
+    textures, (_, indices) = grating.build_textures(500)
+    assert textures[indices[1]] == 1 + 0j
+    dense, _ = grating.build_textures(500, _memory_mode="legacy_dense")
+    assert dense[1] == 1 + 0j
+
+
+def test_exact_facet_cuts_and_vertical_walls():
+    from grax.faceted_multilayer import _facet_cut
+
+    interfaces = np.array([0., 1.])
+    indices = np.array([3, 2, 1], dtype=complex)
+    cuts, media = _facet_cut(
+        np.array([0., 4., 10.]), np.array([0., 2., 0.]), interfaces, indices, 1.5,
+    )
+    np.testing.assert_allclose(cuts, [1, 3, 5.5, 8.5])
+    np.testing.assert_array_equal(media, [1, 2, 3, 2])
+    cuts, media = _facet_cut(
+        np.array([0., 2., 2., 8., 8., 10.]), np.array([0., 0., 2., 2., 0., 0.]),
+        interfaces, indices, 1.5,
+    )
+    np.testing.assert_allclose(cuts, [2, 8])
+    np.testing.assert_array_equal(media, [1, 3])
+
+
+@pytest.mark.parametrize("pol", [-1, 1])
+def test_faceted_period_reuse_matches_expanded_stack(monkeypatch, pol):
+    from grax.solvers import rcwa, res0, res1, res2
+    from grax.solvers.common import prepare_layer_stack
+
+    stack = MultilayerStack(
+        substrate_material=SI, material_a=CR, material_b=C, top_material=CR,
+        d_period_nm=4.8, n_bilayers=13, gamma=0.4,
+        top_cap_material=PT, top_cap_thickness_nm=0.035,
+    )
+    g = BlazedGrating(
+        period_lpermm=2400, blaze_angle_deg=1.37, anti_blaze_angle_deg=3.25,
+        x_resolution_nm=2, z_resolution_nm=0.13, coating_stack=stack,
+    )
+    textures, profile = g.build_textures(580)
+    widths, ids = profile
+    assert widths.sum() == pytest.approx(len(g._build_solver_z_grid(stack)) * 0.13)
+    assert widths[2:-2].max() <= 0.13 + 1e-12
+    assert widths[2] == pytest.approx(0.035)
+    assert len(textures) < len(ids) / 2
+
+    # A translated interface preserves material volume over the period.
+    # Between corner heights the occupied width is linear in z.
+    for material, thickness in [(CR, 13 * 4.8 * 0.4), (C, 13 * 4.8 * 0.6), (PT, 0.035)]:
+        index = resolve_refractive_index(material, 580)
+        area = 0.0
+        for dz, i in zip(widths, ids, strict=True):
+            texture = textures[i]
+            if isinstance(texture, list):
+                cuts, left = texture
+                lengths = np.diff(np.r_[0, cuts, g.period_nm])
+                area += dz * lengths[np.r_[left, left[0]] == index].sum()
+            elif texture == index:
+                area += dz * g.period_nm
+        assert area / g.period_nm == pytest.approx(thickness, abs=1e-11)
+    g.x_resolution_nm = 0.07
+    other, other_profile = g.build_textures(580)
+    np.testing.assert_array_equal(profile, other_profile)
+    for a, b in zip(textures, other, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+    parm = res0(pol)
+    aa = res1(1239.8 / 580, g.period_nm, textures, 6, 0.97, parm)
+    _, _, layers = prepare_layer_stack(aa, profile)
+    assert rcwa._repeated_layers(layers).count == 11
+    folded = res2(aa, profile, parm)
+    monkeypatch.setattr(rcwa, "_repeated_layers", lambda layers: None)
+    expanded = res2(aa, profile, parm)
+    for name in ("inc_top_reflected", "inc_top_transmitted"):
+        for field in ("amplitude", "efficiency"):
+            np.testing.assert_allclose(
+                getattr(getattr(folded, name), field), getattr(getattr(expanded, name), field),
+                atol=1e-12, rtol=1e-10,
+            )
+
+
+def test_facet_crossings_skip_equal_media_and_horizontal_terraces():
+    from grax.faceted_multilayer import _facet_cut
+
+    x = np.array([0., 4., 5., 9.])
+    heights = np.array([0., 4., 4., 0.])
+    interfaces = np.arange(4.)
+    indices = np.array([1, 2, 2, 3, 4], dtype=complex)
+    cuts, left = _facet_cut(x, heights, interfaces, indices, 3.5)
+    np.testing.assert_array_equal(cuts, [0.5, 1.5, 3.5, 5.5, 7.5, 8.5])
+    np.testing.assert_array_equal(left, [4, 3, 2, 1, 2, 3])
+    assert _facet_cut(x, heights, interfaces, indices, 8.) == 4
+
+
+def test_vertical_multilayer_uses_one_slice_per_constant_section():
+    stack = MultilayerStack(
+        substrate_material=SI, material_a=CR, material_b=C, top_material=C,
+        d_period_nm=4.8, n_bilayers=60, gamma=0.4,
+    )
+    g = LaminarGrating(
+        period_lpermm=2400, depth_nm=7, coating_stack=stack,
+        left_wall_angle_deg=90, right_wall_angle_deg=90, z_resolution_nm=0.02,
+    )
+    textures, (widths, ids) = g.build_textures(574)
+    assert len(textures) < 20
+    assert len(ids) < 260
+    assert widths.sum() == pytest.approx(len(g._build_solver_z_grid(stack)) * 0.02)
+    g.z_resolution_nm = 0.01
+    finer, (steps, indices) = g.build_textures(574)
+    np.testing.assert_array_equal(indices, ids)
+    np.testing.assert_allclose(steps[2:-2], widths[2:-2])
+    for a, b in zip(textures, finer, strict=True):
+        np.testing.assert_array_equal(a, b)

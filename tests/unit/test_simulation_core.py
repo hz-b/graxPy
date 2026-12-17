@@ -2039,3 +2039,47 @@ def test_angle_reuse_tracks_geometry_material_and_solver_inputs(monkeypatch):
     solve(6, energy=310)
     assert cache.entry is not previous
     assert solve(6, energy=310, orders=6).size == 13
+
+
+@pytest.mark.parametrize("count,method", [(2, "fork"), (2, "spawn"), (3, "spawn")])
+def test_auto_skips_worker_startup_for_short_batches(monkeypatch, count, method):
+    from grax.simulation import batch
+
+    monkeypatch.setattr(batch, "_multiprocessing_start_method", lambda: method)
+    monkeypatch.setattr(batch, "_calibrate_auto_max_workers_from_result", lambda **kwargs: 8)
+    monkeypatch.setattr(
+        simulation_module, "run_simulation",
+        lambda **kw: fake_single_result(
+            energy_ev=kw["energy_ev"], grazing_angle_deg=kw["grazing_angle_deg"],
+        ),
+    )
+    runner = BatchSimulationRunner(max_workers="auto")
+    cases = [
+        dict(grating=build_test_grating(), energy_ev=100.0 + i, grazing_angle_deg=4.0)
+        for i in range(count)
+    ]
+    results = list(runner.run_cases(cases))
+    assert runner.resolved_max_workers == 1
+    assert [r.index for r in results if r.status == "ok"] == list(range(count))
+
+
+def test_auto_amortizes_spawn_for_short_cases(monkeypatch):
+    from grax.simulation import batch
+
+    monkeypatch.setattr(batch, "_multiprocessing_start_method", lambda: "spawn")
+    monkeypatch.setattr(batch, "_calibrate_auto_max_workers_from_result", lambda **kwargs: 8)
+    monkeypatch.setattr(batch, "perf_counter", iter([0.0, 0.4]).__next__)
+    monkeypatch.setattr(
+        simulation_module, "run_simulation",
+        lambda **kw: fake_single_result(
+            energy_ev=kw["energy_ev"], grazing_angle_deg=kw["grazing_angle_deg"],
+        ),
+    )
+    runner = BatchSimulationRunner(max_workers="auto")
+    monkeypatch.setattr(runner, "_run_parallel_cases", runner._run_serial_cases)
+    cases = [
+        dict(grating=build_test_grating(), energy_ev=100.0 + i, grazing_angle_deg=4.0)
+        for i in range(8)
+    ]
+    assert len(list(runner.run_cases(cases))) == 8
+    assert runner.resolved_max_workers == 4

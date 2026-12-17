@@ -63,3 +63,54 @@ def test_fine_multilayer_matches_modal_solver(monkeypatch, energy, angle, pol):
                 getattr(getattr(reference, side), field),
                 rtol=1e-10, atol=1e-12,
             )
+
+
+@pytest.mark.unit
+def test_repeated_layers_requires_exact_thickness_and_texture_identity():
+    a, b = object(), object()
+    layers = [(1.0, a), (2.0, b)] * 4
+    assert rcwa._repeated_layers(layers).count == 4
+    layers[2] = (np.nextafter(1.0, 2.0), a)
+    assert rcwa._repeated_layers(layers) is None
+    layers[2] = (1.0, object())
+    assert rcwa._repeated_layers(layers) is None
+
+
+@pytest.mark.unit
+def test_thin_polynomials_match_numpy_series():
+    rng = np.random.default_rng(42)
+    operator = rng.normal(size=(41, 41)) + 1j * rng.normal(size=(41, 41))
+    thickness = 0.01
+    x = operator * thickness**2
+    identity = np.eye(len(x))
+    powers = [np.linalg.matrix_power(x, i) for i in range(1, 6)]
+    coefficients = [
+        [1 / 3, -1 / 45, 2 / 945, -1 / 4725, 2 / 93555],
+        [-1 / 6, 7 / 360, -31 / 15120, 127 / 604800, -73 / 3421440],
+    ]
+    matrices = rcwa._thin_layer_matrices(operator, thickness)
+    for result, weights in zip(matrices, coefficients, strict=True):
+        expected = identity + sum(w * p for w, p in zip(weights, powers, strict=True))
+        np.testing.assert_allclose(result * thickness, expected, rtol=2e-15, atol=1e-18)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("n", [63, 71, 101])
+def test_structured_inverse_matches_dense_for_complex_toeplitz(n):
+    from grax.solvers.common import _convolution_matrix, _dominant_inverse, _tm_inverse
+
+    rng = np.random.default_rng(n)
+    orders = np.arange(n)
+    c = rng.normal(size=2 * n - 1) + 1j * rng.normal(size=2 * n - 1)
+    c *= 0.24 / np.sum(abs(c))
+    c[n - 1] = 1 - 0.01j
+    matrix = _convolution_matrix(c, orders)
+    accelerated = _dominant_inverse(matrix)
+    assert accelerated is not None
+    np.testing.assert_allclose(accelerated, np.linalg.inv(matrix), atol=2e-14, rtol=2e-14)
+    np.testing.assert_allclose(_tm_inverse(matrix, orders) @ matrix, np.eye(n), atol=2e-14)
+
+    c[n] = 0.6
+    matrix = _convolution_matrix(c, orders)
+    assert _dominant_inverse(matrix) is None
+    np.testing.assert_allclose(_tm_inverse(matrix, orders), np.linalg.inv(matrix))
