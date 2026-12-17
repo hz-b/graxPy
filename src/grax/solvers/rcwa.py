@@ -28,12 +28,14 @@ from .common import (
     BoundaryBlockCache,
     EigenCache,
     Parameters,
+    RepeatedLayers,
     Res1Result,
     Res2Result,
     Texture1D,
     _MAX_BASIS_SIZE,
     apply_optional_roughness,
     layer_field_operators,
+    njit,
     prepare_layer_stack,
     solve_stack_from_layer_blocks,
 )
@@ -158,6 +160,31 @@ def _solve_tm_stack(
     )
 
 
+def _repeated_layers(layers: list[tuple[float, Texture1D]]) -> RepeatedLayers | None:
+    """Find a long periodic interior using a frequent slice as an anchor.
+
+    Only identical thicknesses and the very same Fourier textures qualify.
+    A missed repeat simply takes the sequential path.
+    """
+    keys = [(d, id(t)) for d, t in reversed(layers)]
+    if not keys:
+        return None
+    anchor, frequency = Counter(keys).most_common(1)[0]
+    if frequency < 4:
+        return None
+    positions = [i for i, key in enumerate(keys) if key == anchor]
+    mid = frequency // 2
+    start = positions[mid - 1]
+    size = positions[mid] - start
+    stop = start + size
+    while start > 0 and keys[start - 1] == keys[start + size - 1]:
+        start -= 1
+    while stop < len(keys) and keys[stop] == keys[stop - size]:
+        stop += 1
+    count = (stop - start) // size
+    return RepeatedLayers(start, size, count) if count >= 4 else None
+
+
 def _solve_modal_stack(
     *,
     wavelength: float,
@@ -189,6 +216,15 @@ def _solve_modal_stack(
                 thickness -= first
         stable_layers.append((thickness, texture))
 
+    repeat = _repeated_layers(stable_layers)
+    full_layers = stable_layers
+    if repeat is not None:
+        end = len(stable_layers) - repeat.start
+        start = end - repeat.count * repeat.size
+        stable_layers = stable_layers[:start] + stable_layers[end - repeat.size:]
+        if _profiler is not None:
+            _profiler.add_detail_count("periods_reused", repeat.count - 1)
+
     # A fine mesh may have hundreds of distinct slices. Retain dense
     # matrices only when the same texture occurs again in this stack.
     occurrences = Counter(id(texture) for _, texture in stable_layers)
@@ -203,18 +239,21 @@ def _solve_modal_stack(
             **kwargs,  # type: ignore[arg-type]
         )
 
-    return solve_stack_from_layer_blocks(
-        wavelength=wavelength,
-        period=period,
-        orders=orders,
-        beta0=beta0,
-        n_top=n_top,
-        n_bottom=n_bottom,
-        polarization=polarization,
-        layers=stable_layers,
-        layer_block_fn=layer_block_fn,
-        _profiler=_profiler,
-    )
+    def solve(stack, repeated):
+        return solve_stack_from_layer_blocks(
+            wavelength=wavelength, period=period, orders=orders, beta0=beta0,
+            n_top=n_top, n_bottom=n_bottom, polarization=polarization,
+            layers=stack, layer_block_fn=layer_block_fn, repeat=repeated, _profiler=_profiler,
+        )
+
+    try:
+        return solve(stable_layers, repeat)
+    except (np.linalg.LinAlgError, ValueError):
+        if repeat is None:
+            raise
+        # A finite period may have a pole even when the loaded stack is regular.
+        return solve(full_layers, None)
+
 
 
 def _layer_boundary_block(
@@ -339,6 +378,23 @@ def _layer_boundary_block(
     return block
 
 
+def _thin_polynomials(x, x2):
+    """Fuse elementwise terms while leaving matrix products to BLAS."""
+    p = x2 * (2 / 93555) - x * (1 / 4725)
+    q = x * (127 / 604800) - x2 * (73 / 3421440)
+    return p, q
+
+
+def _thin_quotients(x, x2, a, b):
+    """Add the low-order terms of the two thin-layer series."""
+    return x * (1 / 3) - x2 * (1 / 45) + a, -x * (1 / 6) + x2 * (7 / 360) + b
+
+
+if njit is not None:
+    _thin_polynomials = njit(cache=True)(_thin_polynomials)
+    _thin_quotients = njit(cache=True)(_thin_quotients)
+
+
 def _thin_layer_matrices(
     operator: np.ndarray, thickness: float,
 ) -> tuple[np.ndarray, np.ndarray] | None:
@@ -360,13 +416,10 @@ def _thin_layer_matrices(
     if norm <= 0.01:
         x2 = x @ x
         x3 = x2 @ x
-        identity = np.eye(len(x))
-        a = x / 3 - x2 / 45 + x3 @ (
-            identity * (2 / 945) - x / 4725 + x2 * (2 / 93555)
-        )
-        b = -x / 6 + x2 * (7 / 360) + x3 @ (
-            identity * (-31 / 15120) + x * (127 / 604800) - x2 * (73 / 3421440)
-        )
+        p, q = _thin_polynomials(x, x2)
+        p.flat[::len(x) + 1] += 2 / 945
+        q.flat[::len(x) + 1] -= 31 / 15120
+        a, b = _thin_quotients(x, x2, x3 @ p, x3 @ q)
         a.flat[::len(x) + 1] += 1
         b.flat[::len(x) + 1] += 1
         return a / thickness, b / thickness

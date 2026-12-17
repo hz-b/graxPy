@@ -2,7 +2,14 @@
 
 ## Unreleased
 
+### Bug fixes
+- Fine depth grids now include the entire multilayer coating and cap at the grating crest.
+
 ### Solver performance
+- Fine-grid multilayer calculations use exact facet boundaries and skip redundant slices along vertical walls.
+- RCWA reuses propagation through identical coating periods and speeds up high-order TM calculations.
+- Numba accelerates geometry and thin-layer calculations on fine grids.
+- Automatic batch runs avoid unnecessary worker startup for short sweeps.
 - RCWA calculates thin layers directly, speeding up fine depth grids with many Fourier orders.
 - Fixed-energy angle sweeps reuse the grating profile and Fourier coefficients, reducing setup time at each angle.
 - RCWA saves memory on fine grids by caching layer boundary matrices only for repeated slices.

@@ -11,9 +11,13 @@ import warnings
 
 import numpy as np
 
+from .faceted_multilayer import faceted_textures
 from .materials import material_label, resolve_refractive_index, validate_material_input
 from .roughness import RoughnessSpec
 from .stacks import BaseStack, MultilayerStack, SingleLayerStack
+
+# Clearance below the conformal multilayer, shared by every geometry path.
+_MULTILAYER_BASE_NM = 1.0
 
 # Default lateral autocorrelation length for random-interface roughness, as a
 # fraction of the grating period, used when RoughnessSpec.correlation_length_nm
@@ -330,6 +334,12 @@ class BaseGrating(ABC):
     ) -> tuple[list[object], tuple[np.ndarray, np.ndarray]]:
         """Build textures and profile arrays for the discretized profile.
 
+        Smooth conformal multilayers on two-facet blazed, double-blazed and
+        laminar profiles use exact x intersections when the thinner film spans
+        at least eight depth steps. In that case z_resolution_nm is a maximum
+        step for varying slices. Constant sections use one exact slab.
+        x_resolution_nm only affects the sampled preview.
+
         Args:
             photon_energy_ev: Photon energy used to resolve optical constants.
             n_inc: Incident-medium refractive index.
@@ -427,6 +437,29 @@ class BaseGrating(ABC):
         """Build textures row-by-row without materializing a full 2D grid."""
 
         coating_stack = self.resolved_stack()
+        # Keep the sampled geometry for coarse, legacy and rough profiles.
+        # A one-facet blaze also uses the x grid to define its reset width.
+        if (
+            type(coating_stack) is MultilayerStack
+            and type(self) in (BlazedGrating, DoubleBlazedGrating, LaminarGrating)
+            and not (isinstance(self, BlazedGrating) and self.anti_blaze_angle_deg is None)
+            and not self._random_interface_active()
+            and 8 * self.z_resolution_nm <= min(coating_stack.bilayer_thicknesses_bottom_up)
+        ):
+            points = self.profile_points()
+            if isinstance(self, LaminarGrating):
+                # tan(90°) is finite in floating point. Snap nominally
+                # vertical walls before testing which intervals are constant.
+                x, _ = points
+                if self.left_wall_angle_deg == 90:
+                    x[1] = x[2]
+                if self.right_wall_angle_deg == 90:
+                    x[4] = x[3]
+            return faceted_textures(
+                points, coating_stack, photon_energy_ev, n_inc,
+                self.z_resolution_nm, _MULTILAYER_BASE_NM,
+                len(self._build_solver_z_grid(coating_stack)) * self.z_resolution_nm,
+            )
         n_sub = resolve_refractive_index(coating_stack.substrate_material, photon_energy_ev)
         num_periods = self._roughness_num_supercells()
         x_grid = self._build_x_grid(num_periods=num_periods)
@@ -562,7 +595,7 @@ class BaseGrating(ABC):
             n_material_b = resolve_refractive_index(coating_stack.material_b, photon_energy_ev)
             bottom_material, top_material = coating_stack.bilayer_materials_bottom_up
             bottom_thickness_nm, _ = coating_stack.bilayer_thicknesses_bottom_up
-            stack_base = surface + 1.0
+            stack_base = surface + _MULTILAYER_BASE_NM
             for bilayer_index in range(coating_stack.n_bilayers):
                 lower_interface = self._rough_interface(
                     stack_base + coating_stack.d_period_nm * bilayer_index,
@@ -661,7 +694,7 @@ class BaseGrating(ABC):
             rms = np.sqrt(np.mean(values ** 2))
             return values * (sigma / rms) if rms > 0 else np.zeros_like(values)
 
-        nominal = surface + (1.0 if isinstance(stack, MultilayerStack) else 0)
+        nominal = surface + (_MULTILAYER_BASE_NM if isinstance(stack, MultilayerStack) else 0)
         base = nominal + offset(sigmas[0], xis[0], 0)
         substrate = base
         layers = []
@@ -692,9 +725,16 @@ class BaseGrating(ABC):
     def _build_solver_z_grid(self, coating_stack: BaseStack) -> np.ndarray:
         """Return the solver z grid, matching the Octave helper orientation."""
 
+        extra_rows = 0
         if isinstance(coating_stack, MultilayerStack):
             thickness_nm = self.profile_depth_nm() + coating_stack.d_period_nm * coating_stack.n_bilayers
             thickness_nm += coating_stack.top_cap_thickness_nm + 25.0 * self.z_resolution_nm
+            # The historical 25-row buffer can be smaller than the base offset.
+            # Extend above the crest without shifting any existing interfaces.
+            crest = float(np.max(self.profile_points()[1])) + _MULTILAYER_BASE_NM
+            crest += coating_stack.d_period_nm * coating_stack.n_bilayers + coating_stack.top_cap_thickness_nm
+            if thickness_nm <= crest:
+                extra_rows = int(np.ceil((crest - thickness_nm) / self.z_resolution_nm)) + 1
         else:
             thickness_nm = self.profile_depth_nm() + coating_stack.total_thickness_nm + 5.0
         if self._random_interface_active():
@@ -707,7 +747,11 @@ class BaseGrating(ABC):
                 bottom = np.floor(lower / self.z_resolution_nm) * self.z_resolution_nm
                 top_z = np.ceil(upper / self.z_resolution_nm) * self.z_resolution_nm
                 return np.arange(top_z, bottom - self.z_resolution_nm * 0.5, -self.z_resolution_nm)
-        return np.linspace(thickness_nm, 0.0, int(round(thickness_nm / self.z_resolution_nm)) + 1)
+        grid = np.linspace(thickness_nm, 0.0, int(round(thickness_nm / self.z_resolution_nm)) + 1)
+        if extra_rows:
+            extension = thickness_nm + np.arange(extra_rows, 0, -1) * self.z_resolution_nm
+            return np.concatenate((extension, grid))
+        return grid
 
     def _build_plot_z_grid(self, coating_stack: BaseStack) -> np.ndarray:
         """Return the plot z grid with increasing depth."""
@@ -926,7 +970,7 @@ class BaseGrating(ABC):
         if isinstance(coating_stack, MultilayerStack):
             bottom_material, top_material = coating_stack.bilayer_materials_bottom_up
             bottom_thickness_nm, top_thickness_nm = coating_stack.bilayer_thicknesses_bottom_up
-            stack_base = surface + 1.0
+            stack_base = surface + _MULTILAYER_BASE_NM
             for bilayer_index in range(coating_stack.n_bilayers):
                 lower_interface = self._rough_interface(
                     stack_base + coating_stack.d_period_nm * bilayer_index,
@@ -1060,7 +1104,7 @@ class BaseGrating(ABC):
             ]
             bottom_material, top_material = coating_stack.bilayer_materials_bottom_up
             bottom_thickness_nm, _ = coating_stack.bilayer_thicknesses_bottom_up
-            stack_base = surface + 1.0
+            stack_base = surface + _MULTILAYER_BASE_NM
             for bilayer_index in range(coating_stack.n_bilayers):
                 lower_interface = self._rough_interface(
                     stack_base + coating_stack.d_period_nm * bilayer_index,
@@ -1185,7 +1229,7 @@ def _prepare_multilayer_texture_builder(
         n_top_cap = resolve_refractive_index(coating_stack.top_cap_material, photon_energy_ev)
     return _PreparedMultilayerTextureBuilder(
         x_grid=np.asarray(x_grid, dtype=float),
-        surface_base_nm=np.asarray(surface, dtype=float) + 1.0,
+        surface_base_nm=np.asarray(surface, dtype=float) + _MULTILAYER_BASE_NM,
         bilayer_period_nm=float(coating_stack.d_period_nm),
         stack_height_nm=float(coating_stack.d_period_nm * coating_stack.n_bilayers),
         bottom_thickness_nm=float(bottom_thickness_nm),

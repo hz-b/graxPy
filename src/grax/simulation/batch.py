@@ -18,9 +18,11 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
 if TYPE_CHECKING:
@@ -567,6 +569,10 @@ def _worker_initializer() -> None:
         "NUMEXPR_NUM_THREADS",
     ):
         os.environ[variable] = "1"
+    # Spawn imports NumPy before the initializer, and fork inherits loaded
+    # BLAS pools. Environment changes alone cannot resize either one.
+    if mp.parent_process() is not None:
+        threadpool_limits(limits=1, user_api="blas")
 
 
 def _current_process_memory_bytes() -> int | None:
@@ -1038,12 +1044,28 @@ class BatchSimulationRunner:
                     progress.update(len(completed_ids))
             calibrated_result = None
             if self.max_workers == "auto" and pending_cases:
+                started = perf_counter()
                 calibrated_result = self._execute_case(*pending_cases[0])
+                elapsed = perf_counter() - started
                 pending_cases = pending_cases[1:]
                 self.resolved_max_workers = _calibrate_auto_max_workers_from_result(
                     pending_case_count=len(pending_cases) + 1,
                     available_memory_bytes=_available_memory_bytes(),
                 )
+                # Calibration already consumed one case. A lone remaining
+                # solve cannot benefit from a pool. On spawn platforms avoid
+                # interpreter and JIT startup for subsecond sweeps as well.
+                remaining = len(pending_cases)
+                self.resolved_max_workers = min(self.resolved_max_workers, max(1, remaining))
+                if calibrated_result.status == "ok" and _multiprocessing_start_method() == "spawn":
+                    if elapsed * remaining < 1.0:
+                        self.resolved_max_workers = 1
+                    elif elapsed < 1.0:
+                        # Amortize process startup across two short cases
+                        # per worker, allowing an odd final case.
+                        self.resolved_max_workers = min(
+                            self.resolved_max_workers, (remaining + 1) // 2,
+                        )
             if self.resolved_max_workers == 1:
                 result_iterator = self._run_serial_cases(pending_cases)
             else:
@@ -1267,7 +1289,9 @@ class BatchSimulationRunner:
         """
 
         context = mp.get_context(_multiprocessing_start_method())
-        max_workers = self.resolved_max_workers
+        if not pending_cases:
+            return
+        max_workers = min(self.resolved_max_workers, len(pending_cases))
         settings = self._settings()
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=max_workers,
