@@ -11,6 +11,7 @@ import logging
 # ``logger.warning`` inside a worker leaks to the terminal.
 logging.getLogger("grax").addHandler(logging.NullHandler())
 
+from .vls import VLS, integrate_orders
 from .afm_grating import AFMGrating
 from .afm_preprocessing import AFMPreprocessing
 from .materials import (
@@ -122,6 +123,8 @@ __all__ = [
     "material_energy_range",
     "remove_optical_table",
     "restore_optical_table",
+    "VLS",
+    "integrate_orders",
     "AFMGrating",
     "AFMPreprocessing",
     "BaseGrating",

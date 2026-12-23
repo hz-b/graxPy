@@ -196,6 +196,13 @@ def _repair_saved_run_plot(app: Any, data_dir: Path, run_id: str, manifest: dict
     try:
         sweep = manifest.get("parameter_sweep")
         title = f"{manifest.get('grating_name', run_id)} {manifest.get('workflow', 'run')}"
+        if manifest.get("vls") and results:
+            from .vls import outputs
+
+            order = int(manifest["run_input"].get("diffraction_order", 1))
+            results = outputs(manifest, results, run_dir, order)
+            if not results or manifest["vls"]["mode"] == "scan":
+                return
         if study:
             if not _plot_saved_parameter_study(run_dir, manifest, temporary):
                 return

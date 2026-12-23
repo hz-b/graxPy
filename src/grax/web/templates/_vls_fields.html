@@ -1,0 +1,49 @@
+<fieldset data-vls-editor>
+  <legend>Groove spacing</legend>
+  <label>Spacing
+    <select name="spacing">
+      <option value="constant">Constant</option>
+      <option value="vls" {% if defaults.spacing == 'vls' %}selected{% endif %}>Variable (VLS)</option>
+    </select>
+  </label>
+  <div data-vls-controls hidden>
+    <label>Definition of VLS
+      <select name="vls_definition">
+        <option value="normal">Normal coefficients (d₁–d₆)</option>
+        <option value="ray" {% if defaults.vls_definition == 'ray' %}selected{% endif %}>RAY Standard (B₂–B₇)</option>
+      </select>
+    </label>
+    <p>Enter the central density d₀ above. Position x follows Ray-UI local z in mm. Changing the definition converts all six values.</p>
+    <p data-vls-formula></p>
+    <label>Grating length, mm <input type="number" step="any" name="vls_length" value="{{ defaults.vls_length|default(100) }}"></label>
+    <label>Use Design Parameters
+      <select name="vls_use_design">
+        <option value="no">No (direct input of coefficients)</option>
+        <option value="yes" {% if defaults.vls_use_design == 'yes' %}selected{% endif %}>Yes (calculate coefficients)</option>
+      </select>
+    </label>
+    <div data-vls-design hidden>
+      <p>Plane grating with a real source and image. These inputs set the groove pattern. Run settings still control the illumination.</p>
+      {% for key, label, initial in [
+        ('entrance_mm', 'Entrance arm length, mm', 22500),
+        ('exit_mm', 'Exit arm length, mm', 13500),
+        ('alpha_deg', 'Incidence α from normal, °', 88),
+        ('energy_ev', 'Design energy, eV', 1000),
+        ('order', 'Design diffraction order', 1)] %}
+      <label>{{ label }} <input required type="number" step="{{ '1' if key == 'order' else 'any' }}" name="vls_design_{{ key }}" value="{{ defaults['vls_design_' ~ key]|default(initial) }}"></label>
+      {% if key == 'alpha_deg' %}
+      <label>Grazing incidence, ° <input type="number" step="any" data-vls-grazing></label>
+      {% endif %}
+      {% endfor %}
+      <p role="status" data-vls-message></p>
+    </div>
+    {% for i in range(1, 7) %}
+    <label><span data-vls-label></span> <input type="number" step="any" name="vls_n{{ i }}" value="{{ defaults['vls_n' ~ i]|default(0) }}"></label>
+    {% endfor %}
+    <svg viewBox="0 0 300 92" width="100%" role="img" aria-label="Groove density versus surface position">
+      <path d="M5 4V86H295" fill="none" stroke="currentColor"/>
+      <polyline stroke="currentColor" stroke-width="2" fill="none"/>
+    </svg>
+    <output aria-live="polite"></output>
+  </div>
+</fieldset>

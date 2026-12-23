@@ -250,7 +250,7 @@ def _build_grating_from_spec(
     """Build a supported grating from a saved JSON-compatible spec."""
     stack_spec = dict(spec["stack"])
     common = {
-        "period_lpermm": int(spec["period_lpermm"]),
+        "period_lpermm": float(spec["period_lpermm"]),
         "x_resolution_nm": float(spec["x_resolution_nm"]),
         "z_resolution_nm": float(spec["z_resolution_nm"]),
         "roughness": RoughnessSpec(**spec["roughness"]) if spec.get("roughness") else None,

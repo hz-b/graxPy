@@ -1,0 +1,28 @@
+<fieldset data-vls-run>
+  <legend>Variable line spacing</legend>
+  <p>{{ grating.vls_length }} mm · {% if grating.vls_definition == 'ray' %}RAY Standard (B₂–B₇){% else %}Normal coefficients (d₁–d₆){% endif %} ·
+    {% for i in range(1, 7) %}{{ grating['vls_n' ~ i]|default(0) }}{{ ', ' if not loop.last }}{% endfor %} (x in mm). The preview shows the center. Parallel illumination uses the central incidence setting across the footprint.</p>
+  {% if grating.vls_use_design == 'yes' %}
+  <p>Design · {{ grating.vls_design_entrance_mm }} mm entrance · {{ grating.vls_design_exit_mm }} mm exit · α = {{ grating.vls_design_alpha_deg }}° from normal · {{ grating.vls_design_energy_ev }} eV · order {{ grating.vls_design_order|int }}</p>
+  {% endif %}
+  <label>Calculation <select name="vls_mode">
+    <option value="single">Single position</option>
+    <option value="scan">Position scan</option>
+    <option value="integrated">Footprint average</option>
+  </select></label>
+  <label>Position or footprint center, mm <input type="number" step="any" name="vls_center" value="0"></label>
+  <div data-vls-span hidden>
+    <label>Footprint length, mm <input type="number" step="any" name="vls_width" value="{{ grating.vls_length }}"></label>
+    <label>Positions per energy <input type="number" min="2" max="501" name="vls_count" value="11"></label>
+  </div>
+  <div data-vls-power hidden>
+    <label>Illumination <select name="vls_light">
+      <option value="uniform">Uniform</option><option value="gaussian">Gaussian</option><option value="custom">Custom</option>
+    </select></label>
+    <label data-vls-gaussian>Surface σ, mm <input type="number" name="vls_sigma" step="any" value="{{ grating.vls_length / 6 }}"></label>
+    <label data-vls-custom>Absolute x (mm), power per mm. One pair per line in increasing x. Zero outside the table.
+      <textarea name="vls_profile" placeholder="-10, 0&#10;0, 1&#10;10, 0"></textarea>
+    </label>
+    <p>Gauss–Legendre integration assumes the whole order is collected. Increase sampling to check convergence, especially for narrow beams.</p>
+  </div>
+</fieldset>

@@ -59,6 +59,10 @@
 {% endif %}
 
 {% include '_run_monitor.html' %}
+{% if run.vls %}
+<p>VLS · {{ run.vls.mode }} · {{ run.vls.x|length }} positions per energy. Local efficiencies and angles are in vls_local.csv. Footprint averages have no single diffraction angle.</p>
+{% if "vls_map.png" in run.artifacts %}<img class="preview" alt="Local diffraction efficiency" src="{{ url_for("data_file", filename="runs/" ~ run.id ~ "/vls_map.png") }}">{% endif %}
+{% endif %}
 
 {% if run.parameter_sweep %}
 {% set hide_scan_plots = not run.parameter_sweep.sample_axis %}
@@ -92,10 +96,11 @@
   <h2>Cases</h2>
   <div class="run-case-results-scroll">
   <table>
-    <thead><tr><th>Energy eV</th><th>Grazing deg</th><th>Efficiency</th><th>Status</th></tr></thead>
+    <thead><tr>{% if run.vls %}<th>Local position</th>{% endif %}<th>Energy eV</th><th>Grazing deg</th><th>Efficiency</th><th>Status</th></tr></thead>
     <tbody>
       {% for case in run.cases %}
         <tr>
+          {% if run.vls %}<td>{{ case.label }}</td>{% endif %}
           <td>{{ "%.3f"|format(case.energy_ev) }}</td>
           <td>{{ "%.5f"|format(case.grazing_angle_deg) }}</td>
           <td>{{ "%.6g"|format(case.selected_efficiency) }}</td>

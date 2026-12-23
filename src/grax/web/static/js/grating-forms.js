@@ -568,6 +568,7 @@ function initGratingPreview(form) {
       if (currentRequest !== requestId) {
         return;
       }
+      form.dispatchEvent(new CustomEvent("vls-preview", { detail: payload }));
       if (roughImage) {
         roughImage.classList.toggle("is-hidden", !payload.ok || !payload.roughness_preview_url);
         if (payload.roughness_preview_url) roughImage.src = payload.roughness_preview_url;
@@ -591,6 +592,7 @@ function initGratingPreview(form) {
 
   let materialPauseTimer = null;
   function validateMaterialNow() {
+    requestId += 1;
     if (materialPauseTimer !== null) window.clearTimeout(materialPauseTimer);
     materialPauseTimer = null;
     updatePreview();
@@ -631,8 +633,9 @@ function initGratingPreview(form) {
       if (errorBox) errorBox.focus();
     }
   });
-  if (form.elements.grating_type?.value === "afm" &&
-      !form.querySelector("[data-afm-profile-path]")?.value) {
+  if (form.elements.vls_use_design?.value === "yes" ||
+      (form.elements.grating_type?.value === "afm" &&
+       !form.querySelector("[data-afm-profile-path]")?.value)) {
     updatePreview();
   }
 }
@@ -685,3 +688,99 @@ function renderPlotlyFigure(container, figureJson, exportName = "") {
     toImageButtonOptions: {format: "png", filename},
   });
 }
+
+document.querySelectorAll("[data-vls-editor], [data-vls-run]").forEach(panel => {
+  const form = panel.closest("form");
+  const field = name => form.elements.namedItem(name);
+  function show(key, visible) {
+    const group = panel.querySelector(`[data-vls-${key}]`);
+    group.hidden = !visible;
+    group.classList.toggle("is-hidden", !visible);
+    group.querySelectorAll("input, textarea, select").forEach(input => input.disabled = !visible);
+  }
+  let definition = field("vls_definition")?.value;
+  const grazing = panel.querySelector("[data-vls-grazing]");
+  let lastDesign = "";
+  let designReady = false;
+  function updateVls(event) {
+    if (panel.hasAttribute("data-vls-run")) {
+      const mode = field("vls_mode").value;
+      show("span", mode !== "single");
+      show("power", mode === "integrated");
+      for (const kind of ["custom", "gaussian"]) {
+        show(kind, mode === "integrated" && field("vls_light").value === kind);
+      }
+      return;
+    }
+    const active = field("spacing").value === "vls";
+    show("controls", active);
+    field("period_lpermm").step = active ? "any" : "1";
+    if (!active) return;
+    const design = field("vls_use_design").value === "yes";
+    show("design", design);
+    const alpha = field("vls_design_alpha_deg");
+    if (event?.target === grazing) {
+      alpha.value = grazing.value === "" ? "" : 90 - parseDecimal(grazing.value);
+    } else {
+      grazing.value = alpha.value === "" ? "" : 90 - parseDecimal(alpha.value);
+    }
+    const n0 = parseDecimal(field("period_lpermm").value);
+    const length = parseDecimal(field("vls_length").value);
+    const selector = field("vls_definition");
+    if (selector.value !== definition && !(n0 > 0)) {
+      selector.value = definition;
+      field("period_lpermm").focus();
+    }
+    const ray = selector.value === "ray";
+    const key = JSON.stringify([design, n0, length, selector.value,
+      ...Array.from(panel.querySelectorAll("[data-vls-design] [name]"), input => input.value)]);
+    const message = panel.querySelector("[data-vls-message]");
+    if (key !== lastDesign) {
+      lastDesign = key;
+      designReady = false;
+      message.textContent = "Calculating coefficients…";
+    }
+    if (design && event?.type === "vls-preview") {
+      designReady = Boolean(event.detail.vls_coefficients);
+      message.textContent = designReady ? "Calculated from the design inputs." : event.detail.error;
+    }
+    panel.querySelector("[data-vls-formula]").textContent = ray
+      ? "d(x) = d₀ (1 + 2 B₂ x + 3 B₃ x² + … + 7 B₇ x⁶)"
+      : "d(x) = d₀ + d₁ x + d₂ x² + … + d₆ x⁶";
+    const coefficients = Array.from(panel.querySelectorAll("[data-vls-label]"), (label, index) => {
+      const input = field(`vls_n${index + 1}`);
+      const factor = (index + 2) * n0;
+      label.textContent = ray ? `B${index + 2}, mm⁻${"¹²³⁴⁵⁶"[index]}`
+        : `d${index + 1}, lines/mm${"²³⁴⁵⁶⁷"[index]}`;
+      input.disabled = design;
+      if (design) {
+        if (!designReady) input.value = "";
+        else if (event?.type === "vls-preview") input.value = event.detail.vls_coefficients[index];
+      } else if (definition !== selector.value) {
+        input.value = ray ? parseDecimal(input.value) / factor : parseDecimal(input.value) * factor;
+      }
+      return parseDecimal(input.value) * (ray ? factor : 1);
+    });
+    definition = selector.value;
+    if (design && !designReady) {
+      panel.querySelector("polyline").setAttribute("points", "");
+      panel.querySelector("output").textContent = "";
+      return;
+    }
+    const density = Array.from({length: 201}, (_, i) => {
+      const x = length * (i / 200 - 0.5);
+      return n0 + coefficients.reduceRight((sum, d) => (sum + d) * x, 0);
+    });
+    const low = Math.min(...density), high = Math.max(...density);
+    const valid = low > 0 && Number.isFinite(high) && length > 0;
+    panel.querySelector("polyline").setAttribute("points", valid ? density.map((v, i) =>
+      `${5 + i * 1.45},${high === low ? 45 : 81 - 72 * (v - low) / (high - low)}`).join(" ") : "");
+    panel.querySelector("output").textContent = valid
+      ? `Across ±${length / 2} mm · ${low.toFixed(4)}–${high.toFixed(4)} lines/mm · ${(1e6/high).toFixed(3)}–${(1e6/low).toFixed(3)} nm`
+      : "Length and groove density must be positive.";
+  }
+  form.addEventListener("vls-preview", updateVls);
+  form.addEventListener("input", updateVls);
+  form.addEventListener("change", updateVls);
+  updateVls();
+});

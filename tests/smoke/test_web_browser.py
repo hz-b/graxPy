@@ -1347,3 +1347,63 @@ def test_browser_plots_n_and_k_of_a_table_with_log_axes(website, browser_page: P
 
     page.locator("tr", has_text="al-rakic-1995").get_by_role("button", name="Plot").click()
     expect(n_plot).to_have_count(0)
+
+
+@pytest.mark.browser
+def test_vls_grating_controls(browser_page: Page) -> None:
+    """Preview and save a variable density and configure a Gaussian footprint."""
+    page = browser_page
+    page.goto(f"{page.url.rstrip('/')}/gratings/new")
+    page.locator("[name=name]").fill("VLS test")
+    page.locator("[name=grating_type]").select_option("blazed")
+    page.locator("[name=spacing]").select_option("vls")
+    page.locator("[name=period_lpermm]").fill("600.25")
+    page.locator("[name=vls_n1]").fill("1")
+    expect(page.locator("[data-vls-editor] output")).to_contain_text("550.2500")
+    definition = page.locator("[name=vls_definition]")
+    definition.select_option("ray")
+    assert float(page.locator("[name=vls_n1]").input_value()) == pytest.approx(1 / 1200.5)
+    expect(page.locator("[data-vls-editor] output")).to_contain_text("550.2500")
+    page.locator("[name=vls_n6]").fill("1e-14")
+    definition.select_option("normal")
+    assert float(page.locator("[name=vls_n6]").input_value()) == pytest.approx(7 * 600.25e-14)
+    definition.select_option("ray")
+    page.locator("[name=stack_type]").select_option("single_layer")
+    page.get_by_role("button", name="Save grating").click()
+    page.locator("[name=vls_mode]").select_option("integrated", timeout=15000)
+    page.locator("[name=vls_light]").select_option("gaussian")
+    expect(page.locator("[name=vls_sigma]")).to_be_visible()
+    expect(page.locator("[name=vls_profile]")).to_be_hidden()
+    page.get_by_role("link", name="Edit", exact=True).click()
+    expect(definition).to_have_value("ray")
+    assert float(page.locator("[name=vls_n6]").input_value()) == pytest.approx(1e-14, abs=1e-25)
+
+
+@pytest.mark.browser
+def test_vls_design_preview_and_save(browser_page: Page) -> None:
+    """Check linked angles, calculated coefficients and editing a saved design."""
+    page = browser_page
+    page.goto(f"{page.url.rstrip('/')}/gratings/new")
+    page.locator("[name=name]").fill("Ray design")
+    page.locator("[name=grating_type]").select_option("blazed")
+    page.locator("[name=stack_type]").select_option("single_layer")
+    page.locator("[name=period_lpermm]").fill("600")
+    page.locator("[name=spacing]").select_option("vls")
+    page.locator("[name=vls_definition]").select_option("ray")
+    page.locator("[name=vls_use_design]").select_option("yes")
+    page.locator("[data-vls-grazing]").fill("5")
+    expect(page.locator("[name=vls_design_alpha_deg]")).to_have_value("85")
+    for key, value in [("entrance_mm", "15000"), ("exit_mm", "6000"), ("energy_ev", "850"), ("order", "2")]:
+        page.locator(f"[name=vls_design_{key}]").fill(value)
+    first = page.locator("[name=vls_n1]")
+    expect(first).not_to_be_editable()
+    expect(first).to_have_value(re.compile(r"0\.00067218917.*"), timeout=15000)
+    page.get_by_role("button", name="Save grating").click()
+    expect(page.locator("[data-vls-run]")).to_contain_text("15000")
+    page.get_by_role("link", name="Edit", exact=True).click()
+    expect(page.locator("[name=vls_use_design]")).to_have_value("yes")
+    expect(first).to_have_value(re.compile(r"0\.00067218917.*"), timeout=15000)
+    page.locator("[name=vls_definition]").select_option("normal")
+    expect(first).to_have_value(re.compile(r"0\.806627008.*"), timeout=15000)
+    page.locator("[name=vls_use_design]").select_option("no")
+    expect(first).to_be_editable()
