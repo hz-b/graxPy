@@ -11,7 +11,7 @@ from typing import Any
 import matplotlib
 import numpy as np
 
-from . import parameter_scans
+from . import parameter_scans, vls
 from .common import (
     _normalized_polarization,
     _normalized_solver,
@@ -141,6 +141,7 @@ def _queue_run(
     form, energies, custom_config, custom_cases, sweep, sweep_cases = _plan_run_inputs(
         form, grating_spec
     )
+    sampling = vls.plan(grating_spec, form, sweep)
     # Check the optical data before anything is written to the database.
     cases = custom_cases or (sweep_cases if sweep is not None else None)
     table_report = (
@@ -216,6 +217,9 @@ def _queue_run(
     if custom_config is not None:
         manifest["custom_grid"] = custom_config
         manifest["run_input"]["custom_grid_config"] = custom_config
+    if sampling:
+        manifest["vls"] = sampling
+        manifest["total_points"] *= len(sampling["x"])
     if sweep is not None:
         manifest["parameter_sweep"] = sweep
         manifest["run_input"]["parameter_sweep_config"] = sweep["grid"]
@@ -294,6 +298,7 @@ def _start_run_worker(
 ) -> None:
     """Register one active run state and start its worker thread."""
 
+    sampling = (_load_run_manifest(data_dir, run_id) or {}).get("vls")
     start_job(
         app,
         run_id,
@@ -316,6 +321,7 @@ def _start_run_worker(
         thread_name=f"grax-run-{run_id}",
         workflow=workflow,
         total_points=(
+            len(sampling["x"]) * int(energies.size) if sampling else
             _parameter_study_total_points(form_data, grating, energies.size)
             if workflow == "parameter_study"
             else _custom_grid_case_count_from_form(form_data) if workflow == "custom_grid"
@@ -470,6 +476,10 @@ def _execute_run_job(
             diffraction_order=diffraction_order,
             fourier_orders=fourier_orders,
         )
+        sampling = run_manifest.get("vls")
+        if sampling:
+            model = vls.law(run_manifest["grating_spec"])
+            cases = list(model.cases(cases, sampling["x"]))
         cases = cases_with_tables(data_dir, form_data, cases)
         runner = simulation.BatchSimulationRunner(
             diffraction_order=diffraction_order,
@@ -511,6 +521,8 @@ def _execute_run_job(
                 completed_increment=1,
                 resolved_workers=int(runner.resolved_max_workers),
             )
+            if sampling:
+                continue
             _publish_live_progress_if_due(
                 app=app,
                 run_id=run_id,
@@ -520,7 +532,7 @@ def _execute_run_job(
                 title=f"{grating_name} {workflow}",
             )
 
-        if results:
+        if results and not sampling:
             _publish_live_progress_if_due(
                 app=app,
                 run_id=run_id,
@@ -534,6 +546,8 @@ def _execute_run_job(
         # Parallel workers finish in any order; save results in case order like a resumed run.
         results.sort(key=parameter_scans.result_order)
         is_aborted = _is_abort_requested(app, run_id) or runner.stopped_early
+        if sampling and not is_aborted and (len(results) != len(cases) or any(r.status != "ok" for r in results)):
+            raise ValueError("Incomplete VLS calculation. Inspect the local cases for solver errors.")
         _persist_run_outputs(
             data_dir=data_dir,
             run_id=run_id,
@@ -582,7 +596,7 @@ def _execute_run_job(
         )
     except Exception as error:  # pragma: no cover - exercised by integration behavior.
         results = _load_checkpoint_results(run_dir)
-        if workflow != "parameter_study":
+        if workflow != "parameter_study" and not run_manifest.get("vls"):
             _persist_run_outputs(
                 data_dir=data_dir,
                 run_id=run_id,

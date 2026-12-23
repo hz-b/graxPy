@@ -168,6 +168,8 @@ def _manifest_cases(results: list[Any]) -> list[dict[str, Any]]:
             "error_message": result.error_message,
         }
         case_data = getattr(result, "case_data", {})
+        if getattr(result, "label", None):
+            case["label"] = result.label
         if "scan_id" in case_data:
             case["scan_id"] = case_data["scan_id"]
             case["scan_parameters"] = case_data.get("scan_parameters", {})
@@ -187,7 +189,7 @@ def _manifest_cases(results: list[Any]) -> list[dict[str, Any]]:
 def _run_artifacts_for_results(run_dir: Path, *, include_plot: bool) -> list[str]:
     """Return the artifact filenames currently available for one run."""
 
-    artifact_names = ["summary.csv", "all_orders.csv"]
+    artifact_names = [name for name in ("summary.csv", "all_orders.csv", "vls_local.csv", "vls_map.png") if (run_dir / name).exists()]
     if include_plot and (run_dir / "selected_efficiency.png").exists():
         artifact_names.append("selected_efficiency.png")
     if (run_dir / "parameter_study.png").exists():
@@ -258,6 +260,15 @@ def _persist_run_outputs(
     if manifest.get("parameter_sweep"):
         parameter_scans.write_outputs(results, manifest["parameter_sweep"], run_dir, title=title, include_plot=include_plot)
         return
+    if manifest.get("vls"):
+        from .vls import outputs
+        results = outputs(manifest, results, run_dir, diffraction_order)
+        if not results:
+            return
+        if manifest["vls"]["mode"] == "scan":
+            include_plot = False
+        elif manifest["vls"]["mode"] == "integrated":
+            title += " · footprint average"
     is_custom_grid = any("custom_parameters" in result.case_data for result in results)
     if is_custom_grid:
         write_custom_grid_summary(results, run_dir / "summary.csv")

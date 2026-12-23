@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Variable line spacing
+- Calculate all six VLS coefficients from Ray-UI plane-grating design parameters in the grating editor.
+- Enter and convert Ray-UI VLS gratings using RAY Standard or normal coefficients through sixth order.
+- Calculate local and footprint-averaged VLS efficiencies for single-layer and multilayer gratings, with position scans and energy maps.
+
 ### Bug fixes
 - Fine depth grids now include the entire multilayer coating and cap at the grating crest.
 

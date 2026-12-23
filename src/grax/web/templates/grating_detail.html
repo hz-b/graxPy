@@ -55,18 +55,19 @@
   action="{{ url_for('create_run', grating_id=grating.id) }}"
   data-run-form data-grating-id="{{ grating.id }}"
 >
+  {% if grating.spacing == "vls" %}{% include "_vls_run.html" %}{% endif %}
   <fieldset>
     <legend>Run sweep</legend>
     <div class="run-workflow-picker">
       <label>Workflow
         <select name="workflow" data-run-workflow aria-describedby="run-workflow-description">
           <option value="energy_sweep">Energy sweep</option>
-          <option value="angle_sweep">Angle sweep</option>
+          <option value="angle_sweep"{% if grating.spacing == "vls" %} disabled hidden{% endif %}>Angle sweep</option>
           <option value="monochromator">Monochromator</option>
           <option value="constant_deviation">Constant deviation (2θ)</option>
-          <option value="multilayer_theta_search">Multilayer theta search</option>
-          <option value="parameter_study">Parameter study</option>
-          <option value="custom_grid">Custom grid</option>
+          <option value="multilayer_theta_search"{% if grating.spacing == "vls" %} disabled hidden{% endif %}>Multilayer theta search</option>
+          <option value="parameter_study"{% if grating.spacing == "vls" %} disabled hidden{% endif %}>Parameter study</option>
+          <option value="custom_grid"{% if grating.spacing == "vls" %} disabled hidden{% endif %}>Custom grid</option>
         </select>
       </label>
       <aside class="run-workflow-description" id="run-workflow-description" data-run-workflow-description aria-live="polite">
@@ -106,7 +107,7 @@
     <label>Angle points <input name="grazing_angle_points" type="number" step="1" value="101"></label>
   </fieldset>
 
-  {% include "_parameter_variations.html" %}
+  {% if grating.spacing != "vls" %}{% include "_parameter_variations.html" %}{% endif %}
 
   <fieldset data-workflow-fields="parameter_study" data-parameter-study-fields>
     <legend><span class="parameter-label">Parameter study <button type="button" class="roughness-help" aria-label="Help: parameter study" aria-describedby="parameter-study-help">?</button><span class="roughness-tip" role="tooltip" id="parameter-study-help">This study is only for verifying numerical stability. It compares simulations while varying Fourier orders, X resolution, and Z resolution, with energy and grazing angle held fixed.</span></span></legend>

@@ -249,17 +249,19 @@ def _spec_from_form(form: Any, *, require_name: bool = True) -> dict[str, Any]:
             raise FormFieldError(f"{label} must be a finite number greater than 0.", key) from None
         if not np.isfinite(value) or value <= 0:
             raise FormFieldError(f"{label} must be a finite number greater than 0.", key)
-        if key == "period_lpermm" and not value.is_integer():
+        if key == "period_lpermm" and form.get("spacing") != "vls" and not value.is_integer():
             raise FormFieldError("Period (lines/mm) must be a whole number of at least 1.", key)
     spec: dict[str, Any] = {
         "name": name or "Preview grating",
         "grating_type": grating_type,
-        "period_lpermm": int(float(form["period_lpermm"])),
+        "period_lpermm": float(form["period_lpermm"]) if form.get("spacing") == "vls" else int(float(form["period_lpermm"])),
         "x_resolution_nm": float(form["x_resolution_nm"]),
         "z_resolution_nm": float(form["z_resolution_nm"]),
         "stack": _stack_spec_from_form(form),
         "roughness": roughness_from_form(form),
     }
+    from .vls import configure
+    configure(spec, form)
     if grating_type == "laminar":
         spec.update(
             {
@@ -402,13 +404,17 @@ def _build_grating_preview(
 ) -> dict[str, Any]:
     """Build a live grating preview payload from form data."""
     try:
-        grating = build_grating_from_spec(_spec_from_form(form_data, require_name=False) if spec is None else spec)
+        if spec is None:
+            spec = _spec_from_form(form_data, require_name=False)
+        grating = build_grating_from_spec(spec)
         preview_id = uuid4().hex
         preview_path = data_dir / "previews" / "live" / f"{preview_id}.png"
         rough_path, notices = _render_grating_previews(grating, preview_path)
         rough_url = f"/_data/previews/live/{rough_path.name}" if rough_path else None
         return {
             "ok": True, "error": "", "error_category": None, "error_fields": [], "preview_id": preview_id,
+            **({"vls_coefficients": [spec[f"vls_n{i}"] for i in range(1, 7)]}
+               if spec.get("vls_use_design") == "yes" else {}),
             "preview_url": f"/_data/previews/live/{preview_id}.png",
             "roughness_preview_url": rough_url, "warnings": notices,
         }

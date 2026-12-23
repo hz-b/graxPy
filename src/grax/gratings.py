@@ -42,7 +42,7 @@ class BaseGrating(ABC):
         roughness: Optional roughness model selected at grating construction time.
     """
 
-    period_lpermm: int = 400
+    period_lpermm: float = 400
     coating_stack: BaseStack | None = None
     substrate_material: Any = "Si"
     layer_material: Any = "Pt"
