@@ -517,10 +517,8 @@ def _rk4_fundamental_matrix(
 
     step_nm = thickness_nm / step_count
     propagator = _rk4_constant_propagator(system, step_nm)
-    result = propagator
-    for _ in range(step_count - 1):
-        result = result @ propagator
-    return result
+    # Every step in this slab has the same propagator, so we can use repeated squaring.
+    return np.linalg.matrix_power(propagator, step_count)
 
 
 def _first_order_system(

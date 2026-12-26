@@ -11,6 +11,7 @@
 - Fine depth grids now include the entire multilayer coating and cap at the grating crest.
 
 ### Solver performance
+- RCWA runs faster on thin layers with 10–19 Fourier orders, and Nevière speeds up repeated integration steps within a layer.
 - Fine-grid multilayer calculations use exact facet boundaries and skip redundant slices along vertical walls.
 - RCWA reuses propagation through identical coating periods and speeds up high-order TM calculations.
 - Numba accelerates geometry and thin-layer calculations on fine grids.

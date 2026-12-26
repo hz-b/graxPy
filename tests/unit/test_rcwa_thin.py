@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from grax.simulation._profiling import SolverProfiler
 from grax.solvers import rcwa, res0, res1, res2
 
 
@@ -26,13 +27,15 @@ def test_direct_matrix_thresholds(scale):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("polarization", [1, -1])
-@pytest.mark.parametrize("orders", [20, 50])
+@pytest.mark.parametrize("orders", [10, 15, 19, 20, 50])
 def test_direct_layers_match_full_eigensolve(monkeypatch, polarization, orders):
     parm = res0(polarization)
     textures = [1.0, 0.99 + 0.002j, [[10, 290], [1.0, 0.98 + 0.001j]]]
     aa = res1(4.0, 1500, textures, orders, 0.995, parm)
     profile = ([0, 0.05, 0.3, 0.7, 0.2, 4, 0], [0, 2, 1, 2, 1, 2, 1])
-    direct = res2(aa, profile, parm)
+    profiler = SolverProfiler()
+    direct = res2(aa, profile, parm, _profiler=profiler)
+    assert profiler.summary_dict()["details"]["counts"]["layer_direct_matrix_calls"] > 0
     monkeypatch.setattr(rcwa, "_thin_layer_matrices", lambda *args: None)
     reference = res2(aa, profile, parm)
     for field in ("inc_top_reflected", "inc_top_transmitted"):

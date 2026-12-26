@@ -330,7 +330,8 @@ def _layer_boundary_block(
         _profiler.update_detail_peak("layer_operator_rows_peak", float(operator.shape[0]))
         _profiler.update_detail_peak("layer_operator_cols_peak", float(operator.shape[1]))
     direct = None
-    if basis_size >= 41:
+    # A symmetric basis with 10 orders on either side has 21 modes.
+    if basis_size >= 21:
         with _profiler.record("layer_direct_matrices") if _profiler is not None else _nullcontext():
             direct = _thin_layer_matrices(operator, thickness)
     if direct is not None:

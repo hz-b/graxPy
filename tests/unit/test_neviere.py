@@ -33,6 +33,8 @@ from grax.solvers import res0, res1, res2, res2_dm
 from grax.solvers.common import prepare_layer_stack, propagating_energy_balance
 from grax.solvers.neviere import (
     NeviereOptions,
+    _rk4_constant_propagator,
+    _rk4_fundamental_matrix,
     build_grating_epsilon_sampler,
     coerce_neviere_options,
 )
@@ -456,6 +458,21 @@ def test_neviere_matches_rcwa_through_the_roughness_paths(
     )
     assert neviere_result.num_supercells == rcwa_result.num_supercells
     assert neviere_result.num_realizations == rcwa_result.num_realizations
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("step_count", [1, 2, 7, 64, 101])
+def test_rk4_slab_matches_sequential_steps(step_count: int) -> None:
+    """Check the slab transfer matrix for both odd and even RK4 step counts."""
+    system = np.array([[0, 1.02 - 0.01j], [-0.3 + 0.02j, 0]])
+    thickness_nm = 1.5
+    step = _rk4_constant_propagator(system, thickness_nm / step_count)
+    expected = step
+    for _ in range(step_count - 1):
+        expected = expected @ step
+
+    actual = _rk4_fundamental_matrix(system, thickness_nm, step_count)
+    np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-10)
 
 
 @pytest.mark.unit
